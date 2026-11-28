@@ -26,17 +26,20 @@ import { describeFailureClasses } from '../fixtures/failure-suite.js';
 import {
   BIBTEX_ENTRIES,
   badRequestBody,
+  emptyBody,
   exportBody,
   HIGGS_REFERENCE_TEXKEYS,
   hit,
   htmlResponse,
   jsonResponse,
   LATEX_EU_ENTRIES,
+  literaturePage,
   OR_LEFTOVER_BIBTEX,
   pagedLiterature,
   searchBody,
   textResponse,
 } from '../fixtures/inspire-upstream.js';
+import { routeIndexedRecids } from '../fixtures/recid-presence.js';
 import {
   hangingFetch,
   type ServiceHarness,
@@ -93,76 +96,79 @@ describe('input', () => {
     const schema = exportCitationsTool.input.toJSONSchema({ io: 'input' });
     const budget = schema.properties?.size;
     expect(budget).toMatchObject({ type: 'integer', minimum: 1 });
-    expect(budget).not.toHaveProperty('maximum', 50);
+    expect(budget).not.toHaveProperty('maximum', 1000);
     expect(exportCitationsTool.input.safeParse({ query: 'x', size: 1000000 }).success).toBe(true);
   });
 
   it('retains the reduction notice on a short export', async () => {
-    routeBibtex(BIBTEX_ENTRIES.slice(0, 1));
-    const result = await run({ query: 'x', size: 51 });
-    expect(structured<Output>(result)).toMatchObject({ cap: 50, shown: 1, truncated: false });
-    expect(fullText(result)).toContain('size 51 reduced to 50.');
+    h.route('/literature', pagedLiterature(['Doe:1']));
+    const result = await run({ query: 'x', size: 1001 });
+    expect(structured<Output>(result)).toMatchObject({ cap: 1000, shown: 1, truncated: false });
+    expect(structured<Output>(result).notice).toContain('size 1001 reduced to 1000.');
+    expect(fullText(result)).toContain('size 1001 reduced to 1000.');
     expect(fullText(result)).toContain('**shown:** 1');
   });
 
   it.each(['bibtex', 'latex-eu', 'latex-us'] as const)(
     'walks capped %s exports beyond the first page with aligned requests and notices',
     async (format) => {
-      h.route('/literature', pagedLiterature(HIGGS_REFERENCE_TEXKEYS));
+      const keys = Array.from({ length: 2138 }, (_, index) => `Doe:${index + 1}`);
+      h.route('/literature', pagedLiterature(keys));
       const results: ToolResult[] = [];
       for (const page of [1, 2, 3, 4]) {
-        results.push(await run({ query: 'x', page, size: 51, format }));
+        results.push(await run({ query: 'x', page, size: 1001, format }));
       }
       const outs = results.map((result) => structured<Output>(result));
-      expect(outs.map((out) => out.shown)).toEqual([50, 50, 38, 0]);
+      expect(outs.map((out) => out.shown)).toEqual([1000, 1000, 138, 0]);
       expect(outs.map((out) => out.truncated)).toEqual([true, true, false, false]);
       expect(outs.map((out) => out.nextPage)).toEqual([2, 3, undefined, undefined]);
-      expect(outs.flatMap((out) => out.entries.map((entry) => entry.texkey))).toEqual(
-        HIGGS_REFERENCE_TEXKEYS,
-      );
+      expect(outs.flatMap((out) => out.entries.map((entry) => entry.texkey))).toEqual(keys);
       for (const result of results) {
-        expect(structured<Output>(result).notice).toContain('size 51 reduced to 50.');
-        expect(fullText(result)).toContain('size 51 reduced to 50.');
+        expect(structured<Output>(result).notice).toContain('size 1001 reduced to 1000.');
+        expect(fullText(result)).toContain('size 1001 reduced to 1000.');
       }
       expect(outs[3]?.notice).toContain('last page (3)');
       const textRequests = h.requests.filter((request) => request.params.has('format'));
       expect(textRequests.map((request) => request.params.get('size'))).toEqual([
-        '51',
-        '50',
-        '50',
-        '50',
+        '1000',
+        '1000',
+        '1000',
+        '1000',
       ]);
     },
   );
 
-  it('uses the effective size at the export window edge without offering page 201', async () => {
+  it('uses the effective size at the export window edge without offering page 11', async () => {
     const keys = Array.from({ length: 10000 }, (_, i) => `Doe:${i + 1}`);
     h.route('/literature', pagedLiterature(keys, { total: 20000 }));
-    const result = await run({ query: 'x', page: 200, size: 1000000 });
+    const result = await run({ query: 'x', page: 10, size: 1000000 });
     const out = structured<Output>(result);
-    expect(out).toMatchObject({ cap: 50, shown: 50, truncated: true });
+    expect(out).toMatchObject({ cap: 1000, shown: 1000, truncated: true });
     expect(out.nextPage).toBeUndefined();
-    expect(out.notice).toContain('size 1000000 reduced to 50.');
+    expect(out.notice).toContain('size 1000000 reduced to 1000.');
     expect(fullText(result)).toContain('narrow it');
     expect(out.notice).not.toContain('request page');
     const count = h.requests.length;
-    const refused = await run({ query: 'x', page: 201, size: 1000000 });
-    expect(errorEnvelope(refused).data).toMatchObject({ reason: 'beyond_result_window', size: 50 });
+    const refused = await run({ query: 'x', page: 11, size: 1000000 });
+    expect(errorEnvelope(refused).data).toMatchObject({
+      reason: 'beyond_result_window',
+      size: 1000,
+    });
     expect(fullText(refused)).toContain('beyond_result_window');
     expect(h.requests).toHaveLength(count);
   });
 
-  it.each([50, 51, 1000000])(
+  it.each([1000, 1001, 1000000])(
     'accepts budget %i and discloses reductions on an empty result',
     async (requested) => {
-      routeBibtex([]);
+      h.route('/literature', pagedLiterature([]));
       const result = await run({ query: 'Nobody', size: requested });
       const out = structured<Output>(result);
-      expect(out).toMatchObject({ cap: 50, shown: 0, truncated: false });
-      expect(params()?.get('size')).toBe('51');
-      if (requested > 50) {
-        expect(out.notice).toContain(`size ${requested} reduced to 50`);
-        expect(fullText(result)).toContain(`size ${requested} reduced to 50`);
+      expect(out).toMatchObject({ cap: 1000, shown: 0, truncated: false });
+      expect(params()?.get('size')).toBe('1000');
+      if (requested > 1000) {
+        expect(out.notice).toContain(`size ${requested} reduced to 1000`);
+        expect(fullText(result)).toContain(`size ${requested} reduced to 1000`);
       }
       expect(out.notice).toContain('Nobody');
     },
@@ -179,7 +185,7 @@ describe('input', () => {
   it('applies the defaults: bibtex, relevance, page 1 of ten entries, one request as size 11', async () => {
     routeBibtex();
 
-    const result = await run({ query: 'recid:451647' });
+    const result = await run({ query: 'arxiv:hep-th/9711200' });
 
     expect(result.isError).toBeFalsy();
     expect(h.requests).toHaveLength(1);
@@ -193,7 +199,7 @@ describe('input', () => {
     routeBibtex();
 
     const result = await run({
-      query: 'recid:451647',
+      query: 'arxiv:hep-th/9711200',
       format: '',
       sort: '',
       page: '',
@@ -211,10 +217,10 @@ describe('input', () => {
   it('trims the query, and accepts exactly 1000 characters', async () => {
     routeBibtex();
 
-    await run({ query: '  recid:451647 or arxiv:1207.7214  ' });
+    await run({ query: '  arxiv:hep-th/9711200 or arxiv:1207.7214  ' });
     await run({ query: 'x'.repeat(1000) });
 
-    expect(h.requests[0]?.params.get('q')).toBe('recid:451647 or arxiv:1207.7214');
+    expect(h.requests[0]?.params.get('q')).toBe('arxiv:hep-th/9711200 or arxiv:1207.7214');
     expect(h.requests[1]?.params.get('q')).toHaveLength(1000);
   });
 
@@ -293,6 +299,7 @@ describe('entries', () => {
   });
 
   it('splits a BibTeX body into entries keyed by texkey, verbatim', async () => {
+    routeIndexedRecids(h, 451647, 1124337);
     routeBibtex();
 
     const result = await run({ query: 'recid:451647 or recid:1124337' });
@@ -360,6 +367,10 @@ describe('entries', () => {
 
 describe('required enrichment', () => {
   it('writes every required field on a zero-result page and sets the no-match notice', async () => {
+    h.route('/literature', jsonResponse(emptyBody()), {
+      when: (params) => params.get('fields') === 'control_number',
+    });
+    h.route('/literature/99999999', new Response(null, { status: 404 }));
     h.route('/literature', textResponse('', BIBTEX_TYPE));
 
     const result = await run({ query: 'recid:99999999', size: 5 });
@@ -372,7 +383,7 @@ describe('required enrichment', () => {
       shown: 0,
       cap: 5,
       notice:
-        'No INSPIRE literature matched "recid:99999999"; find the papers with cern_inspire_search_literature, then export by recid ("recid:N or recid:M").',
+        'No INSPIRE literature record was found for recid 99999999. No INSPIRE literature matched "recid:99999999"; find the papers with cern_inspire_search_literature, then export by recid ("recid:N or recid:M").',
     });
     expect(fullText(result)).toContain('**truncated:** false');
     expect(fullText(result)).toContain('**cap:** 5');
@@ -389,6 +400,7 @@ describe('required enrichment', () => {
   });
 
   it('echoes the query through callerEcho() in the no-match notice', async () => {
+    routeIndexedRecids(h, 1);
     h.route('/literature', textResponse('', BIBTEX_TYPE));
 
     const result = await run({ query: 'recid:1\r\n# injected\n[x](http://evil) <b>' });
@@ -454,23 +466,26 @@ describe('required enrichment', () => {
       cap: 2,
       nextPage: 2,
       notice:
-        'More papers matched; request page 2 with size 2, or page 1 with a larger size (up to 50) to export more per call.',
+        'More papers matched; request page 2 with size 2, or page 1 with a larger size (up to 1000) to export more per call.',
     });
     expect(fullText(result)).toContain('**truncated:** true');
     expect(fullText(result)).toContain('**Next page:** 2');
     expect(fullText(result)).toContain(
-      '> More papers matched; request page 2 with size 2, or page 1 with a larger size (up to 50) to export more per call.',
+      '> More papers matched; request page 2 with size 2, or page 1 with a larger size (up to 1000) to export more per call.',
     );
     expect(bodyText(result)).toContain('(bibtex, 2 entries)');
     expect(bodyText(result)).not.toContain('Doe:2020xyz');
   });
 
-  it('drops the raise-size hint at size 50, the most one page holds', async () => {
-    h.route('/literature', pagedLiterature(HIGGS_REFERENCE_TEXKEYS));
+  it('drops the raise-size hint at size 1000, the most one page holds', async () => {
+    const keys = Array.from({ length: 1001 }, (_, index) => `Doe:${index + 1}`);
+    h.route('/literature', pagedLiterature(keys));
 
-    const out = structured<Output>(await run({ query: 'citedby:recid:1124337', size: 50 }));
+    const result = await run({ query: 't higgs', size: 1000 });
+    const out = structured<Output>(result);
 
-    expect(out.notice).toBe('More papers matched; request page 2 with size 50.');
+    expect(out.notice).toBe('More papers matched; request page 2 with size 1000.');
+    expect(fullText(result)).toContain(out.notice);
   });
 
   it('truncates a LaTeX export the same way', async () => {
@@ -485,6 +500,49 @@ describe('required enrichment', () => {
 
 describe('paging', () => {
   const CITED_BY_HIGGS = 'citedby:recid:1124337';
+  beforeEach(() => routeIndexedRecids(h, 1124337));
+
+  it.each(['bibtex', 'latex-eu', 'latex-us'] as const)(
+    'requests exactly 1000 entries and verifies the first %s page with and without filters',
+    async (format) => {
+      const keys = Array.from({ length: 1001 }, (_, index) => `Doe:${index + 1}`);
+      h.route('/literature', pagedLiterature(keys));
+
+      for (const document_types of [undefined, ['article' as const]]) {
+        const start = h.requests.length;
+        const result = await run({
+          query: CITED_BY_HIGGS,
+          format,
+          size: 1000,
+          sort: 'mostcited',
+          document_types,
+        });
+        const requests = h.requests.slice(start).map((request) => request.params);
+        const text = requests.find((params) => params.has('format'));
+        const count = requests.find(
+          (params) => params.has('fields') && params.get('q') === CITED_BY_HIGGS,
+        );
+
+        expect(requests).toHaveLength(3);
+        expect(requests[0]?.get('q')).toBe('recid:1124337');
+        expect(text?.get('size')).toBe('1000');
+        expect(text?.get('sort')).toBe('mostcited');
+        expect(count?.get('fields')).toBe('control_number');
+        expect(count?.get('size')).toBe('1');
+        expect(count?.get('q')).toBe(CITED_BY_HIGGS);
+        expect(text?.get('doc_type')).toBe(count?.get('doc_type'));
+        expect(document_types ? text?.get('doc_type') : null).toBe(
+          document_types ? 'article' : null,
+        );
+        const out = structured<Output>(result);
+        expect(out).toMatchObject({ cap: 1000, shown: 1000, truncated: true, nextPage: 2 });
+        expect(out.entries.map((entry) => entry.texkey)).toEqual(keys.slice(0, 1000));
+        expect(fullText(result)).toContain('Doe:1000');
+        expect(fullText(result)).not.toContain('Doe:1001');
+        expect(fullText(result)).toContain('request page 2 with size 1000');
+      }
+    },
+  );
 
   /** Routes exports to the short-page fake over the Higgs references, and the total search to `totalReply`. */
   const routeTotalReply = (totalReply: () => Response) => {
@@ -515,7 +573,7 @@ describe('paging', () => {
       expect(outs.map((o) => o.truncated)).toEqual([true, true, false, false]);
       expect(outs.map((o) => o.nextPage)).toEqual([2, 3, undefined, undefined]);
       expect(outs.map((o) => o.notice)).toEqual([
-        'More papers matched; request page 2 with size 50.',
+        'More papers matched; request page 2 with size 50, or page 1 with a larger size (up to 1000) to export more per call.',
         'More papers matched; request page 3 with size 50.',
         undefined,
         'Page 4 is past the last page (3); request a lower page.',
@@ -523,7 +581,10 @@ describe('paging', () => {
       const texkeys = outs.flatMap((o) => o.entries.map((e) => e.texkey));
       expect(texkeys).toEqual(HIGGS_REFERENCE_TEXKEYS);
       expect(new Set(texkeys).size).toBe(138);
-      expect(h.requests).toHaveLength(7);
+      expect(h.requests).toHaveLength(11);
+      expect(
+        h.requests.filter((request) => request.params.get('q') === 'recid:1124337'),
+      ).toHaveLength(4);
 
       expect(results.map((r) => bodyText(r).split('\n')[0])).toEqual([
         `## INSPIRE citations, page 1 (${format}, 50 entries)`,
@@ -697,6 +758,7 @@ describe('paging', () => {
   );
 
   it('keeps the no-match notice on a later page of a query that matches nothing', async () => {
+    h.route('/literature/99999999', new Response(null, { status: 404 }));
     h.route('/literature', pagedLiterature([]));
 
     const out = structured<Output>(await run({ query: 'recid:99999999', page: 2 }));
@@ -707,7 +769,7 @@ describe('paging', () => {
       shown: 0,
       truncated: false,
       notice:
-        'No INSPIRE literature matched "recid:99999999"; find the papers with cern_inspire_search_literature, then export by recid ("recid:N or recid:M").',
+        'No INSPIRE literature record was found for recid 99999999. No INSPIRE literature matched "recid:99999999"; find the papers with cern_inspire_search_literature, then export by recid ("recid:N or recid:M").',
     });
   });
 
@@ -761,7 +823,10 @@ describe('paging', () => {
     h = startHarness({
       fetch: async (input, init) => {
         const request = new Request(input instanceof Request ? input.url : String(input));
-        if (new URL(request.url).searchParams.has('format')) return fake(request);
+        const params = new URL(request.url).searchParams;
+        if (params.get('q') === 'recid:1124337')
+          return jsonResponse(literaturePage([{ control_number: 1124337 }]));
+        if (params.has('format')) return fake(request);
         setTimeout(() => controller.abort(), 20);
         return await hang(input, init);
       },
@@ -848,6 +913,7 @@ describe('format() parity', () => {
   });
 
   it('heads a one-entry page "1 entry" and a longer one "N entries"', async () => {
+    routeIndexedRecids(h, 451647);
     routeBibtex(BIBTEX_ENTRIES.slice(0, 1));
 
     const one = await run({ query: 'recid:451647', size: 1 });
@@ -887,7 +953,7 @@ describe('declared error contracts', () => {
       'Narrow the query with tighter terms, such as a date range ("and date > 2015") or a collaboration, until it matches under 10,000 papers, then page again with cern_inspire_export_citations.',
     );
     expect(errors[2]?.recovery).toBe(
-      'Give every field a value (for example "a Witten"), check cern_inspire_list_reference topic search_syntax, then retry cern_inspire_export_citations.',
+      'Give each field a value (for example "a Witten"). For one paper use refersto:recid:N or citedby:recid:N. See cern_inspire_list_reference topic search_syntax, then retry cern_inspire_export_citations.',
     );
     for (const entry of errors.slice(0, 3)) {
       expect(entry).toMatchObject({ severity: 'notice', code: JsonRpcErrorCode.ValidationError });
@@ -931,7 +997,7 @@ describeFailureClasses({
   label: 'cern_inspire_export_citations',
   contract: exportCitationsTool.errors ?? [],
   invalidQuery: true,
-  run: (options) => run({ query: 'recid:451647' }, options),
+  run: (options) => run({ query: 'arxiv:hep-th/9711200' }, options),
   install: (harness, reply) => harness.route('/literature', reply),
   unreadable: [
     ['a JSON object', () => jsonResponse({ hits: { total: 0, hits: [] } })],

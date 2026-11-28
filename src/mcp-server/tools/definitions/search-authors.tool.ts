@@ -17,10 +17,8 @@ import {
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
 import type { AuthorMatch } from '@/services/inspire/identifiers.js';
-import { getInspireService } from '@/services/inspire/inspire-service.js';
+import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import { atLineStart, callerEcho, identifier, inline, printUrl } from '@/utils/render.js';
-
-const MAX_LIMIT = 25;
 
 const positionSchema = z
   .object({
@@ -254,7 +252,7 @@ export const searchAuthorsTool = tool('cern_inspire_search_authors', {
       'Page number, starting at 1. page × effective limit (after clamping) may not exceed 10,000.',
     ),
     limit: blankAsUnset(z.number().int().min(1).default(5)).describe(
-      'Profiles per page (positive integer, default 5; above 25 uses 25).',
+      `Profiles per page (positive integer, default 5; above ${MAX_PAGE_SIZE} uses ${MAX_PAGE_SIZE}).`,
     ),
   }),
   output: z.object({
@@ -334,7 +332,7 @@ export const searchAuthorsTool = tool('cern_inspire_search_authors', {
   ],
 
   async handler(requested, ctx) {
-    const input = { ...requested, limit: Math.min(requested.limit, MAX_LIMIT) };
+    const input = { ...requested, limit: Math.min(requested.limit, MAX_PAGE_SIZE) };
     const reduction =
       requested.limit > input.limit
         ? `limit ${requested.limit} reduced to ${input.limit}.`

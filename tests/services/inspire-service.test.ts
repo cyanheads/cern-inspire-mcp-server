@@ -109,7 +109,7 @@ const LITERATURE_FIELDS =
   'control_number,titles.title,first_author.full_name,first_author.recid,author_count,collaborations.value,earliest_date,document_type,citation_count,citation_count_without_self_citations,arxiv_eprints,dois.value,publication_info,abstracts.value,abstracts.source';
 
 const DOSSIER_FIELDS =
-  'control_number,titles,abstracts,authors.full_name,authors.affiliations.value,authors.record,authors.ids,authors.inspire_roles,supervisors.full_name,supervisors.affiliations.value,supervisors.record,supervisors.ids,supervisors.inspire_roles,documents.url,documents.filename,documents.description,documents.material,documents.fulltext,documents.hidden,author_count,collaborations,accelerator_experiments,arxiv_eprints,dois,publication_info,thesis_info,report_numbers,keywords,inspire_categories,document_type,refereed,core,citeable,number_of_pages,earliest_date,preprint_date,imprints,citation_count,citation_count_without_self_citations,texkeys,urls,license';
+  'control_number,titles,abstracts,authors.full_name,authors.affiliations.value,authors.affiliations.record,authors.record,authors.ids,authors.inspire_roles,supervisors.full_name,supervisors.affiliations.value,supervisors.affiliations.record,supervisors.record,supervisors.ids,supervisors.inspire_roles,documents.url,documents.filename,documents.description,documents.material,documents.fulltext,documents.hidden,author_count,collaborations,accelerator_experiments,arxiv_eprints,dois,publication_info,thesis_info,report_numbers,keywords,inspire_categories,document_type,refereed,core,citeable,number_of_pages,earliest_date,preprint_date,imprints,citation_count,citation_count_without_self_citations,texkeys,urls,license';
 
 /** The resolve step asks for the recid and the identifiers it checks the hit against. */
 const RESOLVE_FIELDS = 'control_number,dois.value,arxiv_eprints.value';
@@ -556,7 +556,7 @@ describe('getPaper', () => {
       paper: { authorOffset: 1, nextAuthorOffset: 2, authorCount: 99 },
     });
     expect(lookup?.paper.authors[0]?.name).toBe('Doe, Jane 2');
-    expect(lookup?.paper.authors[0]?.affiliations).toEqual(['Example Institute']);
+    expect(lookup?.paper.authors[0]?.affiliations).toEqual([{ name: 'Example Institute' }]);
     expect(h.requests).toHaveLength(2);
   });
 
@@ -596,6 +596,7 @@ describe('getPaper', () => {
     expect(projections('supervisors')).toEqual([
       '.full_name',
       '.affiliations.value',
+      '.affiliations.record',
       '.record',
       '.ids',
       '.inspire_roles',
@@ -616,7 +617,11 @@ describe('getPaper', () => {
         authors: [],
         authorCount: 1,
         supervisors: [
-          { name: 'Roe, Richard 2', recid: '3000002', affiliations: ['Minas Gerais U.'] },
+          {
+            name: 'Roe, Richard 2',
+            recid: '3000002',
+            affiliations: [{ name: 'Minas Gerais U.', recid: '908193' }],
+          },
         ],
         thesis: {
           degreeType: 'Master',
@@ -679,7 +684,7 @@ describe('getPaper', () => {
       name: 'Doe, Jane 1',
       recid: '2000000',
       bai: 'Jane.Doe.1',
-      affiliations: ['Example Institute'],
+      affiliations: [{ name: 'Example Institute' }],
     });
     expect(lookup?.authorsInRecord).toBe(30);
     expect(lookup?.paper.authorCount).toBe(30);
@@ -694,7 +699,7 @@ describe('getPaper', () => {
     h = createServiceHarness();
     routeRecord(dossierMetadata(4));
     routeData();
-    const all = await h.service.getPaper(HIGGS.recid, 500, h.call());
+    const all = await h.service.getPaper(HIGGS.recid, 3_000, h.call());
 
     expect(none?.paper.authors).toEqual([]);
     expect(none?.authorsInRecord).toBe(4);

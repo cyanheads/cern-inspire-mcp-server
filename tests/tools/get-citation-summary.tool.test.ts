@@ -41,6 +41,7 @@ import {
   zeroCitationSummaryBody,
   zeroCitationsByYearBody,
 } from '../fixtures/inspire-upstream.js';
+import { routeIndexedRecids } from '../fixtures/recid-presence.js';
 import {
   hangingFetch,
   type ServiceHarness,
@@ -697,6 +698,7 @@ describe('zero-summary notices', () => {
 
   const notice = async (input: Input, body: object = zeroCitationSummaryBody()) => {
     h = startHarness();
+    routeIndexedRecids(h, 1124337);
     routeAuthor();
     routeSummary(body, zeroCitationsByYearBody());
     return structured<Output>(await run(input)).notice;
@@ -1075,6 +1077,7 @@ describe('citations per year', () => {
   });
 
   it('sums the series of one paper to its citation count, 2025 included', async () => {
+    routeIndexedRecids(h, 451647);
     routeSummary(citationSummaryBody(), capturedResponse(CAPTURED_SERIES.paper));
 
     const result = await run({ query: 'recid:451647' });

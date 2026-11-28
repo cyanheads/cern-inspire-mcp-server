@@ -93,7 +93,7 @@ const errors = searchInstitutionsTool.errors ?? [];
 const hint = (reason: string) => errors.find((e) => e.reason === reason)?.recovery;
 
 const ZERO_HIT_ADVICE =
-  'Try fewer name words or the city; legacy_ICN:"NAME" matches one recorded name exactly, case and punctuation included, as a paper\'s author affiliations list it in cern_inspire_get_paper.';
+  'Try fewer name words or the city; legacy_ICN:"NAME" matches one recorded name exactly, case and punctuation included, using authors[].affiliations[].name or supervisors[].affiliations[].name from cern_inspire_get_paper. Pass the affiliation\'s recid directly when available.';
 
 const recidMiss = (recid: string) =>
   `No INSPIRE institution record has recid ${recid}; search by name words or by legacy_ICN:"NAME" instead.`;
@@ -134,21 +134,29 @@ describe('input', () => {
     expect(structured<Output>(result)).toMatchObject({ cap: 25, limit: 25, page: 1 });
   });
 
-  it('returns at most 25 rows for limit 30, with the reduction notice on both surfaces', async () => {
-    routePage(pageOf(25, { next: true, total: 27 }));
+  it('returns at most 1000 rows for limit 1001, with the reduction notice on both surfaces', async () => {
+    routePage(pageOf(1000, { next: true, total: 1002 }));
 
-    const result = await run({ query: 'University of Washington', limit: 30 });
+    const result = await run({ query: 'University of Washington', limit: 1001 });
 
     const out = structured<Output>(result);
-    expect(params()?.get('size')).toBe('25');
-    expect(out.institutions).toHaveLength(25);
-    expect(out).toMatchObject({ cap: 25, limit: 25, shown: 25, totalCount: 27, truncated: true });
-    expect(out.notice).toBe('More results: request page 2 with limit 25. limit 30 reduced to 25.');
-    expect(fullText(result)).toContain('limit 30 reduced to 25.');
-    expect(bodyText(result)).toContain('**Limit:** 25');
+    expect(params()?.get('size')).toBe('1000');
+    expect(out.institutions).toHaveLength(1000);
+    expect(out).toMatchObject({
+      cap: 1000,
+      limit: 1000,
+      shown: 1000,
+      totalCount: 1002,
+      truncated: true,
+    });
+    expect(out.notice).toBe(
+      'More results: request page 2 with limit 1000. limit 1001 reduced to 1000.',
+    );
+    expect(fullText(result)).toContain('limit 1001 reduced to 1000.');
+    expect(bodyText(result)).toContain('**Limit:** 1000');
   });
 
-  it.each([25, 26, 1000000])(
+  it.each([1000, 1001, 1000000])(
     'accepts budget %i and discloses a reduction on an empty result',
     async (requested) => {
       routePage(emptyBody());
@@ -156,11 +164,11 @@ describe('input', () => {
       const result = await run({ query: 'Nowhere', limit: requested });
 
       const out = structured<Output>(result);
-      expect(out).toMatchObject({ cap: 25, shown: 0, truncated: false });
-      expect(params()?.get('size')).toBe('25');
-      if (requested > 25) {
-        expect(out.notice).toContain(`limit ${requested} reduced to 25`);
-        expect(fullText(result)).toContain(`limit ${requested} reduced to 25`);
+      expect(out).toMatchObject({ cap: 1000, shown: 0, truncated: false });
+      expect(params()?.get('size')).toBe('1000');
+      if (requested > 1000) {
+        expect(out.notice).toContain(`limit ${requested} reduced to 1000`);
+        expect(fullText(result)).toContain(`limit ${requested} reduced to 1000`);
       } else {
         expect(out.notice).not.toContain('reduced');
       }
@@ -332,6 +340,9 @@ describe('descriptions', () => {
     expect(description).toContain('paper affiliations');
     expect(description).toContain('aff NAME');
     expect(description).toContain('legacy_ICN:"NAME"');
+    expect(searchInstitutionsTool.description).toContain('authors[].affiliations[].name');
+    expect(searchInstitutionsTool.description).toContain('supervisors[].affiliations[].name');
+    expect(searchInstitutionsTool.description).toContain('pass it directly as the query');
   });
 
   it('describes numberOfPapers as a stored count that can differ from the literatureQuery match', () => {
@@ -450,14 +461,27 @@ describe('paging', () => {
   });
 
   it('counts the next page from the requested page and the effective limit', async () => {
-    routePage(institutionPage(rows(26, 25), { next: true, total: 333 }));
+    routePage(institutionPage(rows(1001, 25), { next: true, total: 3000 }));
 
-    const out = structured<Output>(await run({ query: 'University', page: 2, limit: 1000 }));
+    const out = structured<Output>(await run({ query: 'University', page: 2, limit: 1001 }));
 
     expect(out.nextPage).toBe(3);
     expect(out.notice).toBe(
-      'More results: request page 3 with limit 25. limit 1000 reduced to 25.',
+      'More results: request page 3 with limit 1000. limit 1001 reduced to 1000.',
     );
+  });
+
+  it('uses the reduced limit for the last page and reports it on both surfaces', async () => {
+    routePage(institutionPage([], { total: 2001 }));
+
+    const result = await run({ query: 'University', page: 4, limit: 1001 });
+    const out = structured<Output>(result);
+
+    expect(out).toMatchObject({ cap: 1000, limit: 1000, shown: 0, totalCount: 2001 });
+    expect(out.notice).toBe(
+      'limit 1001 reduced to 1000. Page 4 is past the last page (3); request a lower page.',
+    );
+    expect(fullText(result)).toContain(out.notice as string);
   });
 
   it('names the limit in the next-page notice, so sending exactly what it says keeps limit 10 rather than the default 25', async () => {
@@ -533,14 +557,14 @@ describe('paging', () => {
   it('checks the window against the effective limit, not the requested one', async () => {
     routePage(pageOf(1, { total: 20_000 }));
 
-    const allowed = await run({ query: 'University', page: 400, limit: 26 });
-    const refused = await run({ query: 'University', page: 401, limit: 1_000_000 });
+    const allowed = await run({ query: 'University', page: 10, limit: 1001 });
+    const refused = await run({ query: 'University', page: 11, limit: 1_000_000 });
 
     expect(allowed.isError).toBeFalsy();
     expect(errorEnvelope(refused).data).toMatchObject({
       reason: 'beyond_result_window',
-      page: 401,
-      limit: 25,
+      page: 11,
+      limit: 1000,
     });
     expect(h.requests).toHaveLength(1);
   });
@@ -635,9 +659,9 @@ describe('zero-hit notice', () => {
   it('keeps the recid notice after a limit reduction', async () => {
     routePage(emptyBody());
 
-    const out = structured<Output>(await run({ query: '987654321', limit: 30 }));
+    const out = structured<Output>(await run({ query: '987654321', limit: 1001 }));
 
-    expect(out.notice).toBe(`limit 30 reduced to 25. ${recidMiss('987654321')}`);
+    expect(out.notice).toBe(`limit 1001 reduced to 1000. ${recidMiss('987654321')}`);
   });
 
   it('keeps the name advice for ten digits and for a name that starts with digits, which go as free text', async () => {

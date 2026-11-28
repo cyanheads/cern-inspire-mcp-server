@@ -17,6 +17,7 @@ import {
   PAPER_ID_PATTERN,
   stripArxivVersion,
 } from '@/services/inspire/identifiers.js';
+import { QUERY_FIELDS, queryTokens } from '@/services/inspire/query-tokens.js';
 import type { FacetFilters } from '@/services/inspire/types.js';
 import { DOCUMENT_TYPES, SUBJECTS } from '@/services/inspire/vocabulary.js';
 import { callerEcho } from '@/utils/render.js';
@@ -41,20 +42,6 @@ export const moreResultsNotice = (
   param: 'limit' | 'size',
   value: number,
 ): string => `More results: request page ${nextPage} with ${param} ${value}.`;
-
-/** Known aliases from INSPIRE's query-parser keyword tables, not arbitrary metadata paths. */
-const QUERY_FIELDS = new Set(
-  (
-    'abstract address affiliation affil aff af institution inst affid affiliation-id author au a name ' +
-    'author-count authorcount ac cat caption cite c reference citedby citedbyexcludingselfcites citedbyx ' +
-    'citedexcludingselfcites cx collaboration cn cnum control_number recid country cc doi bb bull eprint arxiv ' +
-    'exact-author exactauthor ea experiment exp fc field-code first-author firstauthor fa fulltext ft irn ' +
-    'coden journal j published_in volume vol keyword keywords kw k primarch rawref citation jour-vol-page jvp ' +
-    'refersto referstoexcludingselfcites referstox reportnumber report-num report rept rn r subject title ti t ' +
-    'texkey cited topcit topcite type-code type tc ty scl ps collection date d year date-added dadd da ' +
-    'date-earliest de date-updated dupd du journal-year jy'
-  ).split(' '),
-);
 
 /**
  * Finds an empty standalone recognized `field:` clause, including empty quoted values, ignoring nonempty quoted and regex values
@@ -236,36 +223,7 @@ export function unversionArxivIds(query: string): {
     }
   };
 
-  let i = 0;
-  while (i < query.length) {
-    const char = query.charAt(i);
-    if (isSpace(char)) {
-      i++;
-      continue;
-    }
-    if (char === '(' || char === ')') {
-      step(i, i + 1, -1);
-      i++;
-      continue;
-    }
-    const start = i;
-    let colon = -1;
-    while (i < query.length) {
-      const c = query.charAt(i);
-      if (c === '(' || c === ')' || isSpace(c)) break;
-      if (c === '"' || c === "'" || (c === '/' && (i === start || query[i - 1] === ':'))) {
-        for (i++; i < query.length && query[i] !== c; i++) {
-          if (query[i] === '\\') i++;
-        }
-        i++;
-      } else {
-        if (c === ':' && colon < 0) colon = i;
-        i++;
-      }
-    }
-    i = Math.min(i, query.length);
-    step(start, i, colon);
-  }
+  for (const { start, end, colon } of queryTokens(query)) step(start, end, colon);
 
   if (edits.length === 0) return { query, rewrites: [] };
   const parts: string[] = [];

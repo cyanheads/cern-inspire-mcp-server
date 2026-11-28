@@ -8,7 +8,6 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
-  arxivVersionNotice,
   blankAsUnset,
   documentTypesInput,
   formatAppliedFilters,
@@ -18,11 +17,11 @@ import {
   pastLastPageNotice,
   RESULT_WINDOW,
   subjectsInput,
-  unversionArxivIds,
   yearFromInput,
   yearToInput,
 } from '@/mcp-server/tools/inputs.js';
-import { getInspireService } from '@/services/inspire/inspire-service.js';
+import { prepareLiteratureQuery } from '@/mcp-server/tools/prepare-literature-query.js';
+import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import type { FacetFilters } from '@/services/inspire/types.js';
 import { callerEcho, identifier, inline, quote } from '@/utils/render.js';
 
@@ -226,7 +225,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
       'Page number, starting at 1. page × effective size (after clamping) may not exceed 10,000.',
     ),
     size: blankAsUnset(z.number().int().min(1).default(10)).describe(
-      'Papers per page (positive integer, default 10; above 100 uses 100).',
+      `Papers per page (positive integer, default 10; above ${MAX_PAGE_SIZE} uses ${MAX_PAGE_SIZE}).`,
     ),
   }),
   output: z.object({
@@ -282,9 +281,9 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A recognized field clause has no value, or INSPIRE answered 400 to a parameter value it refuses.',
+      when: 'A recognized field clause has no value, a relation paper operand does not identify one paper, or INSPIRE refused a parameter value.',
       recovery:
-        'Give every field a value (for example "a Witten"), check cern_inspire_list_reference topic search_syntax, then retry cern_inspire_search_literature.',
+        'Give each field a value (for example "a Witten"). For one paper use refersto:recid:N or citedby:recid:N. See cern_inspire_list_reference topic search_syntax, then retry cern_inspire_search_literature.',
       severity: 'notice',
       thrownBy: 'service',
     },
@@ -309,7 +308,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     {
       reason: 'upstream_unreadable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The INSPIRE body exceeded the byte ceiling, was HTML where JSON was expected, or was invalid JSON.',
+      when: 'The INSPIRE body exceeded the byte ceiling, was HTML where JSON was expected, or was invalid JSON. Also used when the literature search endpoint returns 404 during an identifier lookup.',
       recovery:
         'Retry this call in a few seconds; if it fails again, INSPIRE is likely serving an error page, so wait a minute before retrying cern_inspire_search_literature with the same page and size.',
       thrownBy: 'service',
@@ -317,7 +316,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
   ],
 
   async handler(requested, ctx) {
-    const input = { ...requested, size: Math.min(requested.size, 100) };
+    const input = { ...requested, size: Math.min(requested.size, MAX_PAGE_SIZE) };
     const reduction =
       requested.size > input.size ? `size ${requested.size} reduced to ${input.size}.` : undefined;
     const filters: FacetFilters = {
@@ -355,11 +354,14 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
       );
     }
 
-    const sent = unversionArxivIds(input.query);
     const inspire = getInspireService();
+    const call = inspire.beginCall(ctx);
+    const sent = await prepareLiteratureQuery(input.query, inspire, call, (message) =>
+      ctx.fail('invalid_query', message),
+    );
     const result = await inspire.searchLiterature(
       { query: sent.query, sort: input.sort, page: input.page, size: input.size, ...filters },
-      inspire.beginCall(ctx),
+      call,
     );
     ctx.enrich.total(result.total);
     ctx.enrich({ shown: result.papers.length });
@@ -369,9 +371,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
       page: input.page,
     });
 
-    const notices = [reduction, arxivVersionNotice(sent.rewrites)].filter(
-      (notice) => notice !== undefined,
-    );
+    const notices = reduction ? [reduction, ...sent.notices] : sent.notices;
     if (result.papers.length === 0) {
       notices.push(...zeroHitNotice({ ...input, query: sent.query }, result.total, filters));
     } else if (result.total > BROAD_MATCH_THRESHOLD) {

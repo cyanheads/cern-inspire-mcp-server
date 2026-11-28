@@ -102,22 +102,22 @@ describe('input', () => {
 
   it.each([
     [1, 1, false],
-    [25, 25, false],
-    [25, 26, true],
+    [1000, 1000, false],
+    [1000, 1001, true],
   ] as const)(
     'keeps the reduction notice with %i shown and %i matched',
     async (shown, total, truncated) => {
       routePage(pageOf(shown, { total, next: truncated }));
-      const result = await run({ query: 'Doe', limit: 26 });
+      const result = await run({ query: 'Doe', limit: 1001 });
       const out = structured<Output>(result);
-      expect(out).toMatchObject({ cap: 25, limit: 25, shown, totalCount: total, truncated });
-      expect(out.notice).toContain('limit 26 reduced to 25.');
-      expect(fullText(result)).toContain('limit 26 reduced to 25.');
+      expect(out).toMatchObject({ cap: 1000, limit: 1000, shown, totalCount: total, truncated });
+      expect(out.notice).toContain('limit 1001 reduced to 1000.');
+      expect(fullText(result)).toContain('limit 1001 reduced to 1000.');
       expect(fullText(result)).toContain(`**shown:** ${shown}`);
-      expect(bodyText(result)).toContain('**Limit:** 25');
-      expect(params()?.get('size')).toBe('25');
+      expect(bodyText(result)).toContain('**Limit:** 1000');
+      expect(params()?.get('size')).toBe('1000');
       if (truncated) {
-        expect(out.notice).toContain('request page 2 with limit 25.');
+        expect(out.notice).toContain('request page 2 with limit 1000.');
         expect(out.notice).toContain('search by BAI or ORCID');
         expect(out.notice).not.toContain('add name parts');
       }
@@ -125,17 +125,17 @@ describe('input', () => {
     },
   );
 
-  it.each([25, 26, 1000000])(
+  it.each([1000, 1001, 1000000])(
     'accepts budget %i and discloses reductions on an empty result',
     async (requested) => {
       routePage(emptyBody());
       const result = await run({ query: 'Nobody', limit: requested });
       const out = structured<Output>(result);
-      expect(out).toMatchObject({ cap: 25, shown: 0, truncated: false });
-      expect(params()?.get('size')).toBe('25');
-      if (requested > 25) {
-        expect(out.notice).toContain(`limit ${requested} reduced to 25`);
-        expect(fullText(result)).toContain(`limit ${requested} reduced to 25`);
+      expect(out).toMatchObject({ cap: 1000, shown: 0, truncated: false });
+      expect(params()?.get('size')).toBe('1000');
+      if (requested > 1000) {
+        expect(out.notice).toContain(`limit ${requested} reduced to 1000`);
+        expect(fullText(result)).toContain(`limit ${requested} reduced to 1000`);
       }
       expect(out.notice).toContain('Nobody');
     },
@@ -612,13 +612,15 @@ describe('paging', () => {
   });
 
   it('numbers the last page from the effective limit when a reduced limit runs past the end', async () => {
-    routePage(authorPage([], { total: 51 }));
+    routePage(authorPage([], { total: 2001 }));
 
-    const out = structured<Output>(await run({ query: 'Doe', page: 4, limit: 26 }));
+    const result = await run({ query: 'Doe', page: 4, limit: 1001 });
+    const out = structured<Output>(result);
 
     expect(out.notice).toBe(
-      'limit 26 reduced to 25. Page 4 is past the last page (3); request a lower page.',
+      'limit 1001 reduced to 1000. Page 4 is past the last page (3); request a lower page.',
     );
+    expect(fullText(result)).toContain(out.notice as string);
   });
 
   it('gives the zero-hit notice, not the past-the-end one, when nothing matched on a later page', async () => {
@@ -676,30 +678,36 @@ describe('paging', () => {
   it('checks the window against the effective limit, not the requested one', async () => {
     routePage(pageOf(1, { total: 80_843 }));
 
-    const allowed = await run({ query: 'Doe', page: 400, limit: 26 });
-    const refused = await run({ query: 'Doe', page: 401, limit: 1_000_000 });
+    const allowed = await run({ query: 'Doe', page: 10, limit: 1001 });
+    const refused = await run({ query: 'Doe', page: 11, limit: 1_000_000 });
 
     expect(allowed.isError).toBeFalsy();
-    expect(structured<Output>(allowed).notice).toContain('limit 26 reduced to 25.');
-    expect(h.requests[0]?.params.get('size')).toBe('25');
+    expect(structured<Output>(allowed).notice).toContain('limit 1001 reduced to 1000.');
+    expect(h.requests[0]?.params.get('size')).toBe('1000');
     expect(errorEnvelope(refused).data).toMatchObject({
       reason: 'beyond_result_window',
-      page: 401,
-      limit: 25,
+      page: 11,
+      limit: 1000,
     });
     expect(h.requests).toHaveLength(1);
   });
 
   it('withholds a next page that would cross the window, under a reduced limit too, and says to narrow', async () => {
-    routePage(authorPage(rows(9976, 25), { next: true, total: 80_843 }));
+    routePage(authorPage(rows(9001, 1000), { next: true, total: 80_843 }));
 
-    const result = await run({ query: 'Doe', page: 400, limit: 1_000_000 });
+    const result = await run({ query: 'Doe', page: 10, limit: 1_000_000 });
 
     const out = structured<Output>(result);
-    expect(out).toMatchObject({ truncated: true, hasMore: true, shown: 25, cap: 25, limit: 25 });
+    expect(out).toMatchObject({
+      truncated: true,
+      hasMore: true,
+      shown: 1000,
+      cap: 1000,
+      limit: 1000,
+    });
     expect(out.nextPage).toBeUndefined();
     expect(out.notice).toBe(
-      'limit 1000000 reduced to 25. INSPIRE serves only the first 10,000 results of a query; to pin one person, search by BAI or ORCID.',
+      'limit 1000000 reduced to 1000. INSPIRE serves only the first 10,000 results of a query; to pin one person, search by BAI or ORCID.',
     );
     expect(out.notice).not.toContain('request page');
     expect(fullText(result)).not.toContain('Next page');
@@ -732,12 +740,12 @@ describe('paging', () => {
   });
 
   it('numbers rows from the effective limit when the requested one was reduced', async () => {
-    routePage(authorPage(rows(26, 1), { total: 26 }));
+    routePage(authorPage(rows(1001, 1), { total: 1001 }));
 
-    const result = await run({ query: 'Doe', page: 2, limit: 26 });
+    const result = await run({ query: 'Doe', page: 2, limit: 1001 });
 
-    expect(bodyText(result)).toContain('**Page:** 2 · **Limit:** 25');
-    expect(bodyText(result)).toContain('### 26. Doe, Jane 26');
+    expect(bodyText(result)).toContain('**Page:** 2 · **Limit:** 1000');
+    expect(bodyText(result)).toContain('### 1001. Doe, Jane 1001');
   });
 });
 

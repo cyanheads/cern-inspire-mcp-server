@@ -221,7 +221,7 @@ describe('handler', () => {
       truncated: true,
       shown: 25,
       cap: 25,
-      notice: `Showing positions 1–25 of 40 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 25 and max_authors 25 to continue. You may also raise max_authors (up to 500).`,
+      notice: `Showing positions 1–25 of 40 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 25 and max_authors 25 to continue. You may also raise max_authors.`,
     });
     expect(paper).toEqual(tool);
   });
@@ -236,7 +236,10 @@ describe('handler', () => {
   it('returns the supervisors, thesis details, and conference links cern_inspire_get_paper returns', async () => {
     const thesis = {
       ...THESES.master,
-      supervisors: Array.from({ length: 30 }, (_, i) => supervisorEntry(i + 1)),
+      supervisors: [
+        ...THESES.master.supervisors,
+        ...Array.from({ length: 29 }, (_, i) => supervisorEntry(i + 3)),
+      ],
       publication_info: CONFERENCE_PAPERS.proceedings.publication_info,
     };
     const recid = String(thesis.control_number);
@@ -251,6 +254,10 @@ describe('handler', () => {
 
     expect(paper).toEqual(expect.schemaMatching(inspireLiteratureResource.output));
     expect(paper.supervisors).toHaveLength(30);
+    expect(paper.authors[0]?.affiliations).toEqual([{ name: 'Minas Gerais U.', recid: '908193' }]);
+    expect(paper.supervisors?.[0]?.affiliations).toEqual([
+      { name: 'Minas Gerais U.', recid: '908193' },
+    ]);
     expect(paper.thesis).toEqual({
       degreeType: 'Master',
       institutions: [{ name: 'Minas Gerais U.', recid: '908193' }],

@@ -16,9 +16,6 @@ import { hepdataRecordNumber } from '@/services/inspire/identifiers.js';
 import { getInspireService } from '@/services/inspire/inspire-service.js';
 import { atLineStart, errorText, identifier, inline, printUrl, quote } from '@/utils/render.js';
 
-/** Upper bound on `max_authors`; the full count is always in `authorCount`. */
-const MAX_AUTHORS_LIMIT = 500;
-
 /** The facts of one HEPData record, for the `hepdata` block and each of its `otherRecords`. */
 const hepdataRecordFields = {
   inspireDataRecid: z
@@ -57,9 +54,21 @@ const contributorFields = {
     ),
   orcid: z.string().optional().describe('ORCID, when known.'),
   affiliations: z
-    .array(z.string().describe('Affiliation name.'))
+    .array(
+      z
+        .object({
+          name: z.string().describe('Affiliation name as INSPIRE records it, such as Tokyo U.'),
+          recid: z
+            .string()
+            .optional()
+            .describe(
+              'INSPIRE institution record ID when linked. Pass it as query to cern_inspire_search_institutions or use affid:N in literature and citation queries.',
+            ),
+        })
+        .describe('One affiliation on this paper.'),
+    )
     .describe(
-      'Affiliations listed for this contributor on this paper, each the institution name INSPIRE records (e.g. Tokyo U.); cern_inspire_search_institutions with query legacy_ICN:"NAME" finds that institution\'s record and recid exactly.',
+      'Affiliations listed for this contributor on this paper, in recorded order. For a name without a recid, cern_inspire_search_institutions accepts the exact name as legacy_ICN:"NAME".',
     ),
 };
 
@@ -362,7 +371,13 @@ function renderAuthor(a: PaperDossierOutput['authors'][number]): string {
     a.orcid && `ORCID ${identifier(a.orcid)}`,
   ].filter(Boolean);
   const affiliations =
-    a.affiliations.length > 0 ? ` — ${a.affiliations.map(inline).join('; ')}` : '';
+    a.affiliations.length > 0
+      ? ` — ${a.affiliations
+          .map(
+            ({ name, recid }) => `${inline(name)}${recid ? ` (institution recid ${recid})` : ''}`,
+          )
+          .join('; ')}`
+      : '';
   return `- **${inline(a.name)}**${a.roles === undefined ? '' : ` — roles: ${a.roles.map(inline).join(', ') || 'not recorded'}`}${ids.length > 0 ? ` (${ids.join(' · ')})` : ''}${affiliations}`;
 }
 
@@ -572,12 +587,12 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
 export const getPaperTool = tool('cern_inspire_get_paper', {
   title: 'Get INSPIRE paper',
   description:
-    "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, or DOI: contributors with affiliations and recorded roles, thesis supervisors and degree details, public attached-document links and identifiers, abstract, publication references with conference and proceedings links, arXiv and DOI identifiers, keywords, subjects, citation counts, linked experiments, texkeys, and whether HEPData holds its numerical tables (record DOI, latest version, table count, hepdata.net link). Also returns ready-made literature queries for the papers citing it and for its references. Large collaboration papers can list thousands of authors; max_authors caps the list while authorCount gives the full number.",
+    "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, or DOI: contributors and thesis supervisors with affiliations (names and institution recids when linked) and recorded roles, thesis degree details, public attached-document links and identifiers, abstract, publication references with conference and proceedings links, arXiv and DOI identifiers, keywords, subjects, citation counts, linked experiments, texkeys, and whether HEPData holds its numerical tables (record DOI, latest version, table count, hepdata.net link). Also returns ready-made literature queries for the papers citing it and for its references. Large collaboration papers can list thousands of authors; max_authors sets the page budget while authorCount gives the full number.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     paper: paperInput,
     max_authors: blankAsUnset(z.number().int().min(0).default(25)).describe(
-      'Most contributors to list (nonnegative integer, default 25; values above 500 use 500). Zero lists no contributors. The full count is always in authorCount.',
+      'Most contributors to list (nonnegative integer, default 25). Request a budget large enough for the complete list or use author_offset to page. Zero lists no contributors. The full count is in authorCount.',
     ),
     author_offset: blankAsUnset(z.number().int().min(0).default(0)).describe(
       'Zero-based starting position in the normalized contributor list (default 0). Use nextAuthorOffset from the previous page.',
@@ -591,12 +606,12 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
         'True when available contributors remain after this page, including a zero-budget page.',
       ),
     shown: z.number().describe('Number of contributors listed.'),
-    cap: z.number().describe('The max_authors cap applied.'),
+    cap: z.number().describe('The max_authors budget applied, including when fewer are available.'),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance when the recid asked for was merged into this record, the contributor list was capped, HEPData availability could not be checked, or the paper has more than one HEPData record.',
+        'Guidance when the recid asked for was merged into this record, the contributor page has more entries or is past the end, HEPData availability could not be checked, or the paper has more than one HEPData record.',
       ),
   },
   errors: [
@@ -637,7 +652,7 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
   ],
 
   async handler(input, ctx) {
-    const cap = Math.min(input.max_authors, MAX_AUTHORS_LIMIT);
+    const cap = input.max_authors;
     ctx.enrich({ truncated: false, shown: 0, cap });
 
     const inspire = getInspireService();
@@ -667,9 +682,6 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
     ctx.enrich({ shown });
 
     const notices: string[] = [];
-    if (input.max_authors > cap) {
-      notices.push(`Requested max_authors ${input.max_authors}; applied cap ${cap}.`);
-    }
     if (paper.mergedFrom) {
       notices.push(
         `INSPIRE merged recid ${identifier(paper.mergedFrom)} into recid ${paper.recid} and redirects the old recid here; cite and query this paper as recid:${paper.recid}.`,
@@ -680,7 +692,7 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
       notices.push(
         cap === 0
           ? `No contributors listed at author_offset ${input.author_offset}; request a positive max_authors budget to read the available contributors.`
-          : `Showing positions ${input.author_offset + 1}–${input.author_offset + shown} of ${authorsInRecord} available contributors; call cern_inspire_get_paper with paper "${paper.recid}", author_offset ${paper.nextAuthorOffset} and max_authors ${cap} to continue.${cap < MAX_AUTHORS_LIMIT ? ` You may also raise max_authors (up to ${MAX_AUTHORS_LIMIT}).` : ''}`,
+          : `Showing positions ${input.author_offset + 1}–${input.author_offset + shown} of ${authorsInRecord} available contributors; call cern_inspire_get_paper with paper "${paper.recid}", author_offset ${paper.nextAuthorOffset} and max_authors ${cap} to continue. You may also raise max_authors.`,
       );
     } else if (input.author_offset > 0 && shown === 0) {
       notices.push(

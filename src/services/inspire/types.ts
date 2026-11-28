@@ -57,7 +57,7 @@ export interface RawPublicationInfo {
 
 /** A contributor in `authors`, or a thesis supervisor in `supervisors` (the same shape). */
 export interface RawLiteratureAuthor {
-  affiliations?: RawValue[];
+  affiliations?: (RawValue & { record?: RawRef })[];
   full_name?: string;
   ids?: RawId[];
   inspire_roles?: string[];
@@ -313,7 +313,7 @@ export interface ResolvedPaper {
 }
 
 export interface PaperAuthor {
-  affiliations: string[];
+  affiliations: { name: string; recid?: string }[];
   bai?: string;
   name: string;
   orcid?: string;

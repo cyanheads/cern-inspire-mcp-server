@@ -15,11 +15,8 @@ import {
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
 import { isRecid } from '@/services/inspire/identifiers.js';
-import { getInspireService } from '@/services/inspire/inspire-service.js';
+import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import { callerEcho, inline } from '@/utils/render.js';
-
-/** Also the default: a university's main and physics records can sit 20 rows apart. */
-const MAX_LIMIT = 25;
 
 const institutionSchema = z
   .object({
@@ -132,7 +129,7 @@ function renderInstitution(i: InstitutionOutput, position: number): string[] {
 export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
   title: 'Search INSPIRE institutions',
   description:
-    'Find institutions in INSPIRE-HEP (universities, departments, laboratories) by name words, an exact recorded name, or recid, for the recid that affid:N takes. Free text (University of Washington, Tokyo) returns candidates in INSPIRE\'s order, not by size: a university\'s papers often sit under department records whose parent is its "(main)" record, so pick from each record\'s hierarchy, paper count, and related records, and page on before concluding a unit is absent. legacy_ICN:"NAME" matches one recorded name exactly and case-sensitively (legacy_ICN:"Tokyo U."), the form cern_inspire_get_paper lists in authors[].affiliations; digits alone look up a recid. Each record carries that recorded name (legacyIcn, which aff NAME matches), hierarchy, institution types, cities, country codes, INSPIRE\'s paper count, parent, successor, and predecessor links, inactive status, and a literatureQuery (affid:N) for cern_inspire_search_literature or cern_inspire_get_citation_summary. affid:N matches one record; join several with or. Returns one page of records; request the next with page and the same limit. Only the first 10,000 results of a query are reachable.',
+    'Find institutions in INSPIRE-HEP (universities, departments, laboratories) by name words, an exact recorded name, or recid, for the recid that affid:N takes. Free text (University of Washington, Tokyo) returns candidates in INSPIRE\'s order, not by size: a university\'s papers often sit under department records whose parent is its "(main)" record, so pick from each record\'s hierarchy, paper count, and related records, and page on before concluding a unit is absent. legacy_ICN:"NAME" matches one recorded name exactly and case-sensitively (legacy_ICN:"Tokyo U."), using the name in an affiliation from cern_inspire_get_paper (authors[].affiliations[].name or supervisors[].affiliations[].name). If that affiliation has a recid, pass it directly as the query. Each record carries that recorded name (legacyIcn, which aff NAME matches), hierarchy, institution types, cities, country codes, INSPIRE\'s paper count, parent, successor, and predecessor links, inactive status, and a literatureQuery (affid:N) for cern_inspire_search_literature or cern_inspire_get_citation_summary. affid:N matches one record; join several with or. Returns one page of records; request the next with page and the same limit. Only the first 10,000 results of a query are reachable.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: z
@@ -146,8 +143,9 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
     page: blankAsUnset(z.number().int().min(1).default(1)).describe(
       'Page number, starting at 1. page × effective limit (after clamping) may not exceed 10,000.',
     ),
-    limit: blankAsUnset(z.number().int().min(1).default(MAX_LIMIT)).describe(
-      'Institutions per page (positive integer, default 25; above 25 uses 25).',
+    // A university's main and physics records can sit 20 rows apart.
+    limit: blankAsUnset(z.number().int().min(1).default(25)).describe(
+      `Institutions per page (positive integer, default 25; above ${MAX_PAGE_SIZE} uses ${MAX_PAGE_SIZE}).`,
     ),
   }),
   output: z.object({
@@ -221,7 +219,7 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
   ],
 
   async handler(requested, ctx) {
-    const input = { ...requested, limit: Math.min(requested.limit, MAX_LIMIT) };
+    const input = { ...requested, limit: Math.min(requested.limit, MAX_PAGE_SIZE) };
     const reduction =
       requested.limit > input.limit
         ? `limit ${requested.limit} reduced to ${input.limit}.`
@@ -254,7 +252,7 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
           ? pastLastPageNotice(input.page, result.total, input.limit)
           : isRecid(input.query)
             ? `No INSPIRE institution record has recid ${input.query}; search by name words or by legacy_ICN:"NAME" instead.`
-            : `No INSPIRE institution matched "${callerEcho(input.query)}". Try fewer name words or the city; legacy_ICN:"NAME" matches one recorded name exactly, case and punctuation included, as a paper's author affiliations list it in cern_inspire_get_paper.`,
+            : `No INSPIRE institution matched "${callerEcho(input.query)}". Try fewer name words or the city; legacy_ICN:"NAME" matches one recorded name exactly, case and punctuation included, using authors[].affiliations[].name or supervisors[].affiliations[].name from cern_inspire_get_paper. Pass the affiliation's recid directly when available.`,
       );
     }
 

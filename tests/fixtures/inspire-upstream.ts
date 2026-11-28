@@ -167,6 +167,10 @@ export function dossierMetadata(
 // ─── Theses and conference contributions ────────────────────────────────────
 
 const INSPIRE_API = 'https://inspirehep.net/api';
+const MINAS_GERAIS_AFFILIATION = {
+  value: 'Minas Gerais U.',
+  record: { $ref: `${INSPIRE_API}/institutions/908193` },
+};
 
 /** Supervisor `n` as the dossier selection returns one: name, profile record, BAI, role. */
 export const supervisorEntry = (n: number, affiliation?: string): RawLiteratureAuthor => ({
@@ -203,8 +207,8 @@ export const THESES = {
   master: {
     control_number: 2859264,
     author_count: 1,
-    authors: [{ full_name: 'Doe, Jane 2' }],
-    supervisors: [supervisorEntry(2, 'Minas Gerais U.')],
+    authors: [{ full_name: 'Doe, Jane 2', affiliations: [MINAS_GERAIS_AFFILIATION] }],
+    supervisors: [{ ...supervisorEntry(2), affiliations: [MINAS_GERAIS_AFFILIATION] }],
     document_type: ['thesis'],
     publication_info: [{ year: 2024 }],
     thesis_info: {

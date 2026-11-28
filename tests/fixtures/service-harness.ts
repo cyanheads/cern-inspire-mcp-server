@@ -64,7 +64,11 @@ export interface ServiceHarness {
    * registration order; `once` consumes the route, so a sequence of one-shot
    * routes scripts a sequence of replies. A thrown error rejects the fetch.
    */
-  route(path: string, respond: Responder | Response, options?: { once?: boolean }): void;
+  route(
+    path: string,
+    respond: Responder | Response,
+    options?: { once?: boolean; when?: (params: URLSearchParams) => boolean },
+  ): void;
   readonly service: InspireService;
 }
 
@@ -107,7 +111,11 @@ export function createServiceHarness(options: ServiceHarnessOptions = {}): Servi
         method: 'GET',
         match: (request) => {
           const url = new URL(request.url);
-          return url.origin === INSPIRE_ORIGIN && url.pathname === `/api${path}`;
+          return (
+            url.origin === INSPIRE_ORIGIN &&
+            url.pathname === `/api${path}` &&
+            (routeOptions?.when?.(url.searchParams) ?? true)
+          );
         },
         respond,
         ...(routeOptions?.once && { once: true }),

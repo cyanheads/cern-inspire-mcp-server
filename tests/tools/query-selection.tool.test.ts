@@ -27,6 +27,7 @@ import {
   textResponse,
   zeroCitationSummaryBody,
 } from '../fixtures/inspire-upstream.js';
+import { routeIndexedRecids } from '../fixtures/recid-presence.js';
 import { type ServiceHarness, startHarness, stopHarness } from '../fixtures/service-harness.js';
 import { errorEnvelope, fullText, structured } from '../fixtures/tool-result.js';
 
@@ -66,9 +67,9 @@ const validQueries = [
 /** arXiv-shaped text that is not an arXiv clause value: sent as written, with no rewrite notice. */
 const unrewrittenArxivForms = [
   'arxiv:1207.7214',
-  'refersto:arxiv:1207.7214v2',
-  'citedby:arxiv:1207.7214v2',
-  'refersto arxiv:1207.7214v2',
+  'refersto:author:edward.witten.1',
+  't "refersto:arxiv:1207.7214v2"',
+  'refersto:(arxiv:1207.7214v2)',
   't "arxiv:1207.7214v2"',
   't 1207.7214v2',
   'arxiv:/1207\\.7214v2/',
@@ -78,10 +79,12 @@ const unrewrittenArxivForms = [
 
 describe('query characterization', () => {
   it.each(validQueries)('forwards legitimate syntax unchanged: %s', async (query) => {
+    routeIndexedRecids(h, 451647);
+    routeIndexedRecids(h, 1124337);
     h.route('/literature', jsonResponse(literaturePage()));
     const result = await runToolContract(searchLiteratureTool, { query });
     expect(result.isError).toBeFalsy();
-    expect(h.requests[0]?.params.get('q')).toBe(query);
+    expect(h.requests.at(-1)?.params.get('q')).toBe(query);
   });
 
   it.each(unrewrittenArxivForms)(
@@ -179,7 +182,7 @@ describe('arXiv version suffixes', () => {
 
   for (const definition of [searchLiteratureTool, exportCitationsTool, getCitationSummaryTool]) {
     it(`${definition.name} sends unrewritten arXiv text as written, with no version notice`, async () => {
-      const query = 'refersto:arxiv:1207.7214v2 and arxiv:1207.7214';
+      const query = 't "refersto:arxiv:1207.7214v2" and arxiv:1207.7214';
       h.route('/literature', literatureResponder);
       h.route('/literature/facets', facetResponder());
       const result = await runToolContract(definition, { query, year_to: 2026 });
@@ -217,12 +220,12 @@ describe('arXiv version suffixes', () => {
     h.route('/literature', jsonResponse(literaturePage([literatureMetadata()], { next: true })));
     const result = await runToolContract(searchLiteratureTool, {
       query: 'arxiv:1207.7214v2',
-      size: 101,
+      size: 1001,
     });
     const text = structured<{ notice?: string }>(result).notice ?? '';
     const expected = notice([['arxiv:1207.7214v2', 'arxiv:1207.7214']]);
     expect(text).toBe(
-      `More results: request page 2 with size 100. size 101 reduced to 100. ${expected}`,
+      `More results: request page 2 with size 1000. size 1001 reduced to 1000. ${expected}`,
     );
     expect(fullText(result)).toContain(expected);
     expect(h.requests[0]?.params.get('q')).toBe('arxiv:1207.7214');
@@ -249,6 +252,7 @@ describe('arXiv version suffixes', () => {
   it.each([1, 2])(
     'cern_inspire_export_citations sends the named-paper OR list unversioned on page %i, count request included',
     async (page) => {
+      routeIndexedRecids(h, 451647);
       h.route('/literature', pagedLiterature(['Maldacena:1997re', 'ATLAS:2012yve']));
       const result = await runToolContract(exportCitationsTool, {
         query: 'recid:451647 or arxiv:1207.7214v2',
@@ -263,14 +267,16 @@ describe('arXiv version suffixes', () => {
       expect(output.notice).toContain(expected);
       expect(fullText(result)).toContain(expected);
       if (page === 1) expect(output.notice).toContain('request page 2 with size 1');
-      expect(h.requests).toHaveLength(page);
-      for (const request of h.requests) {
+      expect(h.requests).toHaveLength(page + 1);
+      expect(h.requests[0]?.params.get('q')).toBe('recid:451647');
+      for (const request of h.requests.slice(1)) {
         expect(request.params.get('q')).toBe('recid:451647 or arxiv:1207.7214');
       }
     },
   );
 
   it('cern_inspire_export_citations keeps the past-the-end notice beside the rewrite', async () => {
+    routeIndexedRecids(h, 451647);
     h.route('/literature', pagedLiterature(['Maldacena:1997re', 'ATLAS:2012yve']));
     const result = await runToolContract(exportCitationsTool, {
       query: 'recid:451647 or 1207.7214V2',
@@ -360,7 +366,7 @@ describe('export filters', () => {
       });
       for (let page = 1; page <= 4; page++) {
         const result = await runToolContract(exportCitationsTool, {
-          query: 'recid:1 or recid:2',
+          query: 't:one or t:two',
           format,
           page,
           size: 2,
@@ -526,6 +532,7 @@ describe('reference fallback selection verification', () => {
       'arxiv:1207.7214 or arxiv:1207.7235',
       'refersto:recid:451647',
     ])(`${definition.name} keeps valid filtered selection for %s`, async (query) => {
+      routeIndexedRecids(h, 451647);
       h.route('/literature', (request) => {
         const params = new URL(request.url).searchParams;
         if (params.has('format')) return textResponse(exportBody(BIBTEX_ENTRIES));
@@ -543,8 +550,9 @@ describe('reference fallback selection verification', () => {
       expect(result.isError).toBeFalsy();
       const output = structured<{ papers?: unknown[]; entries?: unknown[] }>(result);
       expect(output.papers ?? output.entries).toHaveLength(1);
-      expect(h.requests).toHaveLength(2);
-      expect(h.requests.every((request) => request.params.get('q') === query)).toBe(true);
+      const selection = h.requests.filter((request) => request.params.has('doc_type'));
+      expect(selection).toHaveLength(2);
+      expect(selection.every((request) => request.params.get('q') === query)).toBe(true);
     });
 
     it(`${definition.name} keeps later unfiltered reference fallback within the verified count`, async () => {

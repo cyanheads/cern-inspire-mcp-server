@@ -382,6 +382,84 @@ describe('the paper input', () => {
 });
 
 describe('max_authors and the author cap', () => {
+  it('honors a large budget on a nonzero page with no extra upstream requests', async () => {
+    routeRecord(dossierMetadata(2_932));
+    routeData();
+    const result = await run({ paper: HIGGS.recid, max_authors: 3_000, author_offset: 1 });
+    const out = structured<Dossier>(result);
+    expect(out).toMatchObject({ authorCount: 2_932, cap: 3_000, shown: 2_931, truncated: false });
+    expect(out.nextAuthorOffset).toBeUndefined();
+    expect(out.authors[0]?.name).toBe('Doe, Jane 2');
+    expect(out.authors.at(-1)?.name).toBe('Doe, Jane 2932');
+    expect(bodyText(result)).toContain('**Positions:** 2–2932');
+    expect(
+      bodyText(result)
+        .split('\n')
+        .filter((line) => line.startsWith('- **Doe, Jane ')),
+    ).toHaveLength(2_931);
+    expect(h.requests).toHaveLength(2);
+  });
+
+  it('keeps affiliation links bound to their names on both surfaces', async () => {
+    routeRecord(
+      dossierMetadata(0, {
+        authors: [
+          {
+            full_name: 'Aad, Georges',
+            affiliations: [
+              {
+                value: 'Freiburg U.',
+                record: { $ref: 'https://inspirehep.net/api/institutions/902808' },
+              },
+              { value: 'Freiburg U.' },
+              {
+                value: 'Other collection',
+                record: { $ref: 'https://inspirehep.net/api/authors/902808' },
+              },
+              {
+                value: 'Other host',
+                record: { $ref: 'https://example.test/api/institutions/902808' },
+              },
+              {
+                value: 'Bad reference',
+                record: { $ref: 'https://inspirehep.net/api/institutions/unknown' },
+              },
+              { record: { $ref: 'https://inspirehep.net/api/institutions/9' } },
+            ],
+          },
+        ],
+        supervisors: [
+          {
+            full_name: 'Carvalho Dorsch, Glauber',
+            affiliations: [
+              {
+                value: 'Minas Gerais U.',
+                record: { $ref: 'https://inspirehep.net/institutions/908193' },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    routeData();
+    const result = await run({ paper: HIGGS.recid });
+    const out = structured<Dossier>(result);
+    expect(out.authors[0]?.affiliations).toEqual([
+      { name: 'Freiburg U.', recid: '902808' },
+      { name: 'Freiburg U.' },
+      { name: 'Other collection' },
+      { name: 'Other host' },
+      { name: 'Bad reference' },
+    ]);
+    expect(out.supervisors?.[0]?.affiliations).toEqual([
+      { name: 'Minas Gerais U.', recid: '908193' },
+    ]);
+    expect(bodyText(result)).toContain(
+      'Freiburg U. (institution recid 902808); Freiburg U.; Other collection; Other host; Bad reference',
+    );
+    expect(bodyText(result)).toContain('Minas Gerais U. (institution recid 908193)');
+  });
+
   it('does not invent continuation for an empty available list with a larger upstream count', async () => {
     routeRecord(dossierMetadata(0, { author_count: 99 }));
     routeData();
@@ -393,7 +471,7 @@ describe('max_authors and the author cap', () => {
       authorOffset: 5,
       truncated: false,
       shown: 0,
-      cap: 500,
+      cap: 1000,
     });
     expect(out).not.toHaveProperty('nextAuthorOffset');
     expect(out.notice).toContain('Contributor list exhausted');
@@ -417,7 +495,7 @@ describe('max_authors and the author cap', () => {
         name: 'Cleland, Bill',
         recid: '1013385',
         bai: 'B.Cleland.1',
-        affiliations: ['Pittsburgh U.'],
+        affiliations: [{ name: 'Pittsburgh U.' }],
       },
     ]);
     for (const value of [
@@ -444,15 +522,15 @@ describe('max_authors and the author cap', () => {
     );
   });
   it.each([501, 10_000])(
-    'clamps budget %i even for short records on both surfaces',
+    'reports the applied budget %i separately from the short record length on both surfaces',
     async (maxAuthors) => {
       routeRecord(dossierMetadata(3));
       routeData();
       const result = await run({ paper: HIGGS.recid, max_authors: maxAuthors });
       const out = structured<Dossier>(result);
-      expect(out).toMatchObject({ cap: 500, shown: 3, truncated: false });
-      expect(out.notice).toContain(`Requested max_authors ${maxAuthors}; applied cap 500.`);
-      expect(fullText(result)).toContain(out.notice);
+      expect(out).toMatchObject({ cap: maxAuthors, shown: 3, truncated: false });
+      expect(out.notice).toBeUndefined();
+      expect(fullText(result)).toContain(`**cap:** ${maxAuthors}`);
       expect(h.requests).toHaveLength(2);
     },
   );
@@ -563,7 +641,7 @@ describe('max_authors and the author cap', () => {
     );
   });
 
-  it('at the 500 maximum, pages forward instead of raising the cap', async () => {
+  it('continues a 500-author page and lets the caller request more next time', async () => {
     routeRecord(dossierMetadata(2_932));
     routeData();
 
@@ -572,9 +650,8 @@ describe('max_authors and the author cap', () => {
     const out = structured<Dossier>(result);
     expect(out.authors).toHaveLength(500);
     expect(out).toMatchObject({ authorCount: 2_932, shown: 500, cap: 500, truncated: true });
-    const notice = `Showing positions 1–500 of 2932 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 500 and max_authors 500 to continue.`;
+    const notice = `Showing positions 1–500 of 2932 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 500 and max_authors 500 to continue. You may also raise max_authors.`;
     expect(out.notice).toBe(notice);
-    expect(out.notice).not.toContain('raise max_authors');
     expect(fullText(result)).toContain(notice);
     expect(fullText(result)).not.toMatch(/<[A-Za-z]/);
   });
@@ -1013,7 +1090,7 @@ describe('papers with more than one HEPData record', () => {
     const out = structured<Dossier>(result);
     expect(out.truncated).toBe(true);
     expect(out.notice).toBe(
-      `Showing positions 1–25 of 30 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 25 and max_authors 25 to continue. You may also raise max_authors (up to 500). INSPIRE links 2 HEPData records to this paper: hepdata describes 10.17182/hepdata.98625, the lowest record number, and hepdata.otherRecords lists 10.17182/hepdata.156903.`,
+      `Showing positions 1–25 of 30 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 25 and max_authors 25 to continue. You may also raise max_authors. INSPIRE links 2 HEPData records to this paper: hepdata describes 10.17182/hepdata.98625, the lowest record number, and hepdata.otherRecords lists 10.17182/hepdata.156903.`,
     );
   });
 
@@ -1081,7 +1158,7 @@ describe('when the HEPData availability lookup fails', () => {
     const out = structured<Dossier>(result);
     expect(out.truncated).toBe(true);
     expect(out.notice).toBe(
-      `Showing positions 1–25 of 30 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 25 and max_authors 25 to continue. You may also raise max_authors (up to 500). HEPData availability could not be checked; retry cern_inspire_get_paper, or call cern_inspire_search_hepdata with query "literature.control_number:${HIGGS.recid}".`,
+      `Showing positions 1–25 of 30 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 25 and max_authors 25 to continue. You may also raise max_authors. HEPData availability could not be checked; retry cern_inspire_get_paper, or call cern_inspire_search_hepdata with query "literature.control_number:${HIGGS.recid}".`,
     );
   });
 
@@ -1409,17 +1486,16 @@ describe('a recid INSPIRE merged into another record', () => {
 
     expect(out.truncated).toBe(true);
     expect(out.notice).toBe(
-      `${NOTICE} Showing positions 1–5 of 30 available contributors; call cern_inspire_get_paper with paper "${SURVIVOR}", author_offset 5 and max_authors 5 to continue. You may also raise max_authors (up to 500).`,
+      `${NOTICE} Showing positions 1–5 of 30 available contributors; call cern_inspire_get_paper with paper "${SURVIVOR}", author_offset 5 and max_authors 5 to continue. You may also raise max_authors.`,
     );
   });
 
-  it('preserves merge guidance alongside a budget reduction on a later page', async () => {
+  it('preserves merge guidance when a later page has fewer authors than requested', async () => {
     routeMerged(600);
     const result = await runRaw({ paper: MERGED, max_authors: 1000, author_offset: 500 });
     const out = structured<Dossier>(result);
-    expect(out).toMatchObject({ authorOffset: 500, shown: 100, cap: 500, truncated: false });
-    expect(out.notice).toContain(NOTICE);
-    expect(out.notice).toContain('Requested max_authors 1000; applied cap 500.');
+    expect(out).toMatchObject({ authorOffset: 500, shown: 100, cap: 1000, truncated: false });
+    expect(out.notice).toBe(NOTICE);
     expect(fullText(result)).toContain(out.notice);
   });
 
@@ -1663,7 +1739,9 @@ describe('the dossier and format() parity', () => {
                 "recid": "2000000",
                 "bai": "Jane.Doe.1",
                 "affiliations": [
-                  "Example Institute"
+                  {
+                    "name": "Example Institute"
+                  }
                 ]
               },
               {
@@ -1671,7 +1749,9 @@ describe('the dossier and format() parity', () => {
                 "recid": "2000001",
                 "bai": "Jane.Doe.2",
                 "affiliations": [
-                  "Example Institute"
+                  {
+                    "name": "Example Institute"
+                  }
                 ]
               }
             ],
@@ -1943,7 +2023,10 @@ describe('thesis supervisors, thesis details, and conference links', () => {
       defenseDate: '2024-10-25',
       date: '2024-12-13',
     });
-    expect(out.supervisors?.[0]?.affiliations).toEqual(['Minas Gerais U.']);
+    expect(out.authors[0]?.affiliations).toEqual([{ name: 'Minas Gerais U.', recid: '908193' }]);
+    expect(out.supervisors?.[0]?.affiliations).toEqual([
+      { name: 'Minas Gerais U.', recid: '908193' },
+    ]);
     const text = bodyText(result);
     expect(text).toContain(
       [
@@ -1954,9 +2037,9 @@ describe('thesis supervisors, thesis details, and conference links', () => {
       ].join('\n'),
     );
     expect(text).toContain(
-      '- **Roe, Richard 2** — roles: supervisor (author recid 3000002 · BAI Richard.Roe.2) — Minas Gerais U.',
+      '- **Roe, Richard 2** — roles: supervisor (author recid 3000002 · BAI Richard.Roe.2) — Minas Gerais U. (institution recid 908193)',
     );
-    expect(text.match(/Minas Gerais U\./g)).toHaveLength(2);
+    expect(text.match(/Minas Gerais U\. \(institution recid 908193\)/g)).toHaveLength(3);
   });
 
   it('keeps two distinct thesis institutions, the unlinked one included, in record order (2866041)', async () => {

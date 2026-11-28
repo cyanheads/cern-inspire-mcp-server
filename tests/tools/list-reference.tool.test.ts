@@ -317,6 +317,7 @@ describe('affiliation queries', () => {
     expect(entry?.meaning).toContain('affid:N');
     expect(entry?.meaning).toContain('institutionRecid');
     expect(entry?.meaning).toContain('institutions[].recid');
+    expect(entry?.meaning).toContain('affiliations[].recid');
     expect(text).toContain('| `institution recid` |');
   });
 });
@@ -350,7 +351,7 @@ describe('institution search routes', () => {
 
     const entry = output.entries.find((e) => e.term === 'institution legacy ICN');
     expect(entry?.example).toBe('Tokyo U.');
-    expect(entry?.meaning).toContain('authors[].affiliations in cern_inspire_get_paper');
+    expect(entry?.meaning).toContain('authors[].affiliations[].name');
     expect(entry?.meaning).toContain('legacy_ICN:"NAME"');
     expect(entry?.meaning).toContain('exact and case-sensitive, one name per call');
     expect(text).toContain('| `institution legacy ICN` |');
@@ -392,12 +393,13 @@ describe('arXiv and citation-link queries', () => {
     ['refersto:recid:N', 'citingQuery'],
     ['citedby:recid:N', 'referencesQuery'],
   ])(
-    'says %s takes a recid only and routes to the get_paper %s, on both surfaces',
+    'explains paper identifier resolution for %s and routes to the get_paper %s on both surfaces',
     async (term, field) => {
       const { meaning } = await entry('search_syntax', term);
 
-      expect(meaning).toContain('recid only');
-      expect(meaning).toMatch(/arXiv value selects a different set/);
+      expect(meaning).toContain('arxiv:ID');
+      expect(meaning).toContain('doi:DOI');
+      expect(meaning).toContain('recid');
       expect(meaning).toContain(
         `cern_inspire_get_paper returns this query for a paper as ${field}`,
       );
@@ -413,7 +415,7 @@ describe('arXiv and citation-link queries', () => {
     expect(example).toBe('arxiv:hep-th/9711200');
   });
 
-  it('names the literature tools that strip vN in the arXiv identifier entry, and the values they leave alone', async () => {
+  it('names the literature tools that strip vN and the citation operators that resolve the ID', async () => {
     const { meaning } = await entry('identifiers', 'arXiv ID');
 
     expect(meaning).not.toContain('needs the bare ID');

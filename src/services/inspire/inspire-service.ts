@@ -78,6 +78,9 @@ const ORIGIN = 'https://inspirehep.net';
 const BASE_URL = `${ORIGIN}/api`;
 const REPO_URL = 'https://github.com/cyanheads/cern-inspire-mcp-server';
 
+/** Largest page INSPIRE accepts on its search endpoints. */
+export const MAX_PAGE_SIZE = 1_000;
+
 /** One budget per tool call, inside a 60 s client timeout. */
 export const CALL_BUDGET_MS = 55_000;
 const ATTEMPT_TIMEOUT_MS = 15_000;
@@ -142,11 +145,13 @@ const PAPER_DOSSIER_FIELDS = [
   'abstracts',
   'authors.full_name',
   'authors.affiliations.value',
+  'authors.affiliations.record',
   'authors.record',
   'authors.ids',
   'authors.inspire_roles',
   'supervisors.full_name',
   'supervisors.affiliations.value',
+  'supervisors.affiliations.record',
   'supervisors.record',
   'supervisors.ids',
   'supervisors.inspire_roles',
@@ -334,6 +339,14 @@ export interface InspireCall {
   readonly signal?: AbortSignal;
 }
 
+/** A named literature record's index status after following any merges. */
+export type QueryRecid =
+  | { kind: 'indexed'; recid: string }
+  | { kind: 'missing' }
+  | { kind: 'unindexed' };
+
+type RecidProbe = Exclude<QueryRecid, { kind: 'indexed' }> | { kind: 'redirect'; recid: string };
+
 /** The statuses one request returns to its reader, and whether it follows redirects. */
 interface ExchangeOptions {
   accept: readonly number[];
@@ -360,6 +373,28 @@ const unreadable = (message: string, cause?: unknown) =>
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Classify a missing search endpoint after the retry layer has handled the original HTTP status. */
+async function queryLookup<T>(request: Promise<T>, context: string, call: InspireCall): Promise<T> {
+  try {
+    return await request;
+  } catch (error) {
+    if (
+      !call.ctx.signal.aborted &&
+      !call.signal?.aborted &&
+      error instanceof McpError &&
+      error.code === JsonRpcErrorCode.NotFound &&
+      error.data?.status === 404
+    ) {
+      throw serviceUnavailable(
+        `INSPIRE's literature search endpoint returned HTTP 404 while ${context}.`,
+        { reason: 'upstream_unreadable', status: error.data.status },
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
 
 /**
  * The Unicode tag block (U+E0000–E007F): invisible characters that can spell out
@@ -612,27 +647,132 @@ export class InspireService {
     }
     if (kind === 'recid') return { recid: id, resolvedAs: 'recid' };
 
-    const envelope = await this.send(
-      '/literature',
-      { q: `${kind}:${id}`, fields: RESOLVE_FIELDS, size: 2 },
-      call,
-      'resolvePaper',
-      parseSearchEnvelope<RawLiteratureMetadata>,
-    );
-    const recids = envelope.hits.hits.flatMap((hit) => {
-      const recid = readRecid(hit.metadata?.control_number, hit.id);
-      return recid !== undefined && carriesPaperId(hit.metadata, kind, id) ? [recid] : [];
-    });
-    if (recids.length !== 1 && envelope.hits.hits.length > 0) {
+    const { recids, visible, total } = await this.lookupPaperId(kind, id, call);
+    if (recids.length !== 1 && visible > 0) {
       call.ctx.log.warning('Paper identifier is not carried by exactly one INSPIRE record', {
         paper: id,
         resolvedAs: kind,
-        total: envelope.hits.total,
+        total,
         carriers: recids.length,
       });
     }
     const [recid] = recids;
     return recid === undefined ? undefined : { recid, resolvedAs: kind };
+  }
+
+  /** Resolves a relation's paper operand only when exactly one distinct carrier can be verified. */
+  async resolveQueryPaper(
+    kind: 'arxiv' | 'doi',
+    id: string,
+    call: InspireCall,
+  ): Promise<string | undefined> {
+    // Parentheses inside a DOI are data, even though the query grammar treats them as grouping.
+    const operand = kind === 'doi' && /[()"\\]/.test(id) ? `"${id.replace(/["\\]/g, '\\$&')}"` : id;
+    const { recids, visible, total } = await queryLookup(
+      this.lookupPaperId(kind, id, call, operand),
+      'resolving a citation relation paper identifier',
+      call,
+    );
+    const distinct = new Set(recids);
+    if (distinct.size !== 1 || total > visible) return;
+    return distinct.values().next().value;
+  }
+
+  private async lookupPaperId(
+    kind: 'arxiv' | 'doi',
+    id: string,
+    call: InspireCall,
+    operand = id,
+  ): Promise<{ recids: string[]; visible: number; total: number }> {
+    const { hits } = await this.send(
+      '/literature',
+      { q: `${kind}:${operand}`, fields: RESOLVE_FIELDS, size: 2 },
+      call,
+      'resolvePaper',
+      parseSearchEnvelope<RawLiteratureMetadata>,
+    );
+    const recids = hits.hits.flatMap((hit) => {
+      const recid = readRecid(hit.metadata?.control_number, hit.id);
+      return recid !== undefined && carriesPaperId(hit.metadata, kind, id) ? [recid] : [];
+    });
+    return { recids, visible: hits.hits.length, total: hits.total };
+  }
+
+  /**
+   * Resolves canonical decimal IDs independently of the caller's Boolean expression and filters.
+   * Each round checks distinct targets in one projection and probes only absent targets.
+   */
+  async resolveQueryRecids(
+    recids: readonly string[],
+    call: InspireCall,
+  ): Promise<Map<string, QueryRecid>> {
+    const resolved = new Map<string, QueryRecid>();
+    const seen = new Map<string, QueryRecid | RecidProbe>();
+    const pending = new Map(recids.map((recid) => [recid, recid]));
+    for (let hops = 0; pending.size > 0; hops++) {
+      const targets = [...new Set(pending.values())].filter((target) => !seen.has(target));
+      if (targets.length > 0) {
+        const indexed = await this.findIndexedRecids(targets, call);
+        for (const recid of indexed) seen.set(recid, { kind: 'indexed', recid });
+        const misses = targets.filter((target) => !seen.has(target));
+        for (let start = 0; start < misses.length; start += INSPIRE_MAX_CONCURRENT) {
+          const batch = misses.slice(start, start + INSPIRE_MAX_CONCURRENT);
+          const results = await Promise.allSettled(
+            batch.map(async (recid) =>
+              seen.set(recid, await this.probeLiteratureRecid(recid, call)),
+            ),
+          );
+          for (const result of results) {
+            if (result.status === 'rejected') throw result.reason;
+          }
+        }
+      }
+      for (const [source, target] of pending) {
+        const record = seen.get(target);
+        if (!record) throw new Error('Missing literature recid lookup result');
+        if (record.kind === 'redirect') {
+          if (hops >= MAX_MERGE_REDIRECTS) {
+            throw unreadable(
+              `INSPIRE redirected recid ${source} through more than ${MAX_MERGE_REDIRECTS} merged records.`,
+            );
+          }
+          pending.set(source, record.recid);
+        } else {
+          resolved.set(source, record);
+          pending.delete(source);
+        }
+      }
+    }
+    return resolved;
+  }
+
+  private async findIndexedRecids(
+    recids: readonly string[],
+    call: InspireCall,
+  ): Promise<Set<string>> {
+    const requested = new Set(recids);
+    const { hits } = await queryLookup(
+      this.send(
+        '/literature',
+        {
+          q: recids.map((recid) => `recid:${recid}`).join(' or '),
+          fields: 'control_number',
+          size: recids.length,
+        },
+        call,
+        'findIndexedRecids',
+        parseSearchEnvelope<RawLiteratureMetadata>,
+      ),
+      'checking which literature recids are indexed',
+      call,
+    );
+    return new Set(
+      hits.hits.flatMap((hit) => {
+        if (hit.metadata?.titles !== undefined) return [];
+        const recid = readRecid(hit.metadata?.control_number, hit.id);
+        return recid !== undefined && requested.has(recid) ? [recid] : [];
+      }),
+    );
   }
 
   /**
@@ -720,7 +860,19 @@ export class InspireService {
    * INSPIRE does not hold (404) or has deleted (410) gives `undefined`, and so does
    * one it serves (200) although its search returns nothing, which is logged.
    */
-  private mergedInto(recid: string, call: InspireCall): Promise<string | undefined> {
+  private async mergedInto(recid: string, call: InspireCall): Promise<string | undefined> {
+    const probe = await this.probeLiteratureRecid(recid, call);
+    if (probe.kind === 'redirect') return probe.recid;
+    if (probe.kind === 'unindexed') {
+      call.ctx.log.warning(
+        'INSPIRE serves a recid its search does not return; reporting it as not found',
+        { recid },
+      );
+    }
+    return;
+  }
+
+  private probeLiteratureRecid(recid: string, call: InspireCall): Promise<RecidProbe> {
     return this.request(
       `/literature/${recid}`,
       {},
@@ -728,15 +880,15 @@ export class InspireService {
       'followMergedRecid',
       (response) => {
         if (REDIRECT_STATUSES.includes(response.status)) {
-          return redirectedRecid(response.headers.get('location'), recid);
+          return {
+            kind: 'redirect',
+            recid: redirectedRecid(response.headers.get('location'), recid),
+          };
         }
         if (response.status === 200) {
-          call.ctx.log.warning(
-            'INSPIRE serves a recid its search does not return; reporting it as not found',
-            { recid },
-          );
+          return { kind: 'unindexed' };
         }
-        return;
+        return { kind: 'missing' };
       },
       { accept: [200, ...REDIRECT_STATUSES, 404, 410, 429], redirect: 'manual' },
     );
@@ -783,47 +935,37 @@ export class InspireService {
   }
 
   /**
-   * INSPIRE's citation entries for one page of a literature query. Page 1 is one
-   * request for `size + 1` entries, truncated when the extra one came back. A
-   * later page cannot carry that probe, since INSPIRE's pages sit `size` apart: it
-   * sends `page` and `size` as given, with one `fields=control_number&size=1`
-   * search on the same query in parallel for the match total. The total sets
-   * `truncated`, and a page at or past it returns no entries, because INSPIRE
-   * answers a past-the-end page of an OR query with a leftover entry. A failed
-   * total request fails the call. Filtered first pages also verify the selection
-   * in parallel, because INSPIRE reference fallback can bypass those filters.
-   * Unfiltered first pages retain the one-request probe and reference matching.
+   * Below INSPIRE's page ceiling, page 1 probes for one extra citation to
+   * detect continuation. The ceiling and later pages send the exact size.
+   * The parallel selection count verifies every filtered page and supplies
+   * continuation for exact-size pages. It also detects leftover entries past
+   * the last page of an OR query. A required count failure fails the call.
    */
   async exportCitations(params: CitationExportParams, call: InspireCall): Promise<CitationExport> {
-    const exportPage = async (size: number, page?: number) =>
-      splitCitationEntries(
-        await this.send(
-          '/literature',
-          {
-            q: params.query,
-            sort: sortParam(params.sort),
-            size,
-            page,
-            format: params.format,
-            ...facetParams(params),
-          },
-          call,
-          'exportCitations',
-          parseExportText,
-        ),
-        params.format,
-      );
-
-    if (params.page === 1 && Object.keys(facetParams(params)).length === 0) {
-      const entries = await exportPage(params.size + 1);
+    const firstPage = params.page === 1;
+    const probe = firstPage && params.size < MAX_PAGE_SIZE;
+    const filters = facetParams(params);
+    const exportPage = this.send(
+      '/literature',
+      {
+        q: params.query,
+        sort: sortParam(params.sort),
+        size: probe ? params.size + 1 : params.size,
+        page: firstPage ? undefined : params.page,
+        format: params.format,
+        ...filters,
+      },
+      call,
+      'exportCitations',
+      parseExportText,
+    ).then((text) => splitCitationEntries(text, params.format));
+    if (probe && Object.keys(filters).length === 0) {
+      const entries = await exportPage;
       return { entries: entries.slice(0, params.size), truncated: entries.length > params.size };
     }
 
     const [page, total] = await Promise.all([
-      exportPage(
-        params.page === 1 ? params.size + 1 : params.size,
-        params.page === 1 ? undefined : params.page,
-      ),
+      exportPage,
       this.literatureTotal(params, call, 'exportCitationsTotal'),
     ]);
     const offset = (params.page - 1) * params.size;

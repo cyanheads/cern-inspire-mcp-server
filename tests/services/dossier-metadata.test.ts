@@ -80,7 +80,7 @@ describe('dossier metadata', () => {
     expect(result.authorsInRecord).toBe(1);
     expect(result.paper.authorCount).toBe(99);
     expect(result.paper.authors).toEqual([
-      { name: 'Editor', orcid: '0000', affiliations: ['CERN'] },
+      { name: 'Editor', orcid: '0000', affiliations: [{ name: 'CERN' }] },
     ]);
     expect(result.paper.nextAuthorOffset).toBeUndefined();
   });
@@ -110,7 +110,7 @@ describe('supervisors', () => {
         roles: ['supervisor'],
         recid: '3000001',
         bai: 'Richard.Roe.1',
-        affiliations: ['CERN'],
+        affiliations: [{ name: 'CERN' }],
       },
       { name: 'Unlinked, Sam', roles: ['supervisor'], affiliations: [] },
       {

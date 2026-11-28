@@ -104,69 +104,72 @@ describe('input', () => {
     const schema = searchHepdataTool.input.toJSONSchema({ io: 'input' });
     const budget = schema.properties?.size;
     expect(budget).toMatchObject({ type: 'integer', minimum: 1 });
-    expect(budget).not.toHaveProperty('maximum', 50);
+    expect(budget).not.toHaveProperty('maximum', 1000);
     expect(searchHepdataTool.input.safeParse({ query: 'x', size: 1000000 }).success).toBe(true);
   });
 
   it.each([
     [1, 1, false],
-    [50, 50, false],
-    [50, 51, true],
+    [1000, 1000, false],
+    [1000, 1001, true],
   ] as const)(
     'keeps a capped budget visible with %i shown and %i matched',
     async (shown, total, hasMore) => {
       routePage(pageOf(shown, { total, next: hasMore }));
-      const result = await run({ query: 'x', size: 51 });
+      const result = await run({ query: 'x', size: 1001 });
       const out = structured<Output>(result);
-      expect(out).toMatchObject({ size: 50, cap: 50, shown, truncated: hasMore });
-      expect(out.notice).toContain('size 51 reduced to 50.');
-      expect(fullText(result)).toContain('size 51 reduced to 50.');
-      expect(bodyText(result)).toContain('**Size:** 50');
-      if (hasMore) expect(out.notice).toContain('request page 2 with size 50');
+      expect(out).toMatchObject({ size: 1000, cap: 1000, shown, truncated: hasMore });
+      expect(out.notice).toContain('size 1001 reduced to 1000.');
+      expect(fullText(result)).toContain('size 1001 reduced to 1000.');
+      expect(bodyText(result)).toContain('**Size:** 1000');
+      if (hasMore) expect(out.notice).toContain('request page 2 with size 1000');
     },
   );
 
   it('uses the effective size for later-page numbering and last-page guidance', async () => {
     h.route('/data', (request) =>
       jsonResponse(
-        pageOf(new URL(request.url).searchParams.get('page') === '4' ? 0 : 1, { total: 101 }),
+        pageOf(new URL(request.url).searchParams.get('page') === '4' ? 0 : 1, { total: 2001 }),
       ),
     );
-    const second = await run({ query: 'x', page: 2, size: 51 });
-    expect(bodyText(second)).toContain('### 51. Measurement 1');
-    expect(h.requests[0]?.params.get('size')).toBe('50');
-    const exhausted = await run({ query: 'x', page: 4, size: 51 });
+    const second = await run({ query: 'x', page: 2, size: 1001 });
+    expect(bodyText(second)).toContain('### 1001. Measurement 1');
+    expect(h.requests[0]?.params.get('size')).toBe('1000');
+    const exhausted = await run({ query: 'x', page: 4, size: 1001 });
     expect(structured<Output>(exhausted).notice).toContain('last page (3)');
     expect(fullText(exhausted)).toContain('last page (3)');
-    expect(fullText(exhausted)).toContain('size 51 reduced to 50.');
+    expect(fullText(exhausted)).toContain('size 1001 reduced to 1000.');
   });
 
   it('applies the effective window boundary and retains truncation without an unreachable continuation', async () => {
     routePage(pageOf(1, { next: true, total: 20000 }));
-    const edge = await run({ query: 'x', page: 200, size: 1000000 });
+    const edge = await run({ query: 'x', page: 10, size: 1000000 });
     const out = structured<Output>(edge);
-    expect(out).toMatchObject({ cap: 50, truncated: true, shown: 1 });
+    expect(out).toMatchObject({ cap: 1000, truncated: true, shown: 1 });
     expect(out.nextPage).toBeUndefined();
-    expect(out.notice).toContain('size 1000000 reduced to 50.');
+    expect(out.notice).toContain('size 1000000 reduced to 1000.');
     expect(out.notice).not.toContain('request page');
     expect(fullText(edge)).toContain('narrow it');
-    const refused = await run({ query: 'x', page: 201, size: 1000000 });
-    expect(errorEnvelope(refused).data).toMatchObject({ reason: 'beyond_result_window', size: 50 });
+    const refused = await run({ query: 'x', page: 11, size: 1000000 });
+    expect(errorEnvelope(refused).data).toMatchObject({
+      reason: 'beyond_result_window',
+      size: 1000,
+    });
     expect(fullText(refused)).toContain('beyond_result_window');
     expect(h.requests).toHaveLength(1);
   });
 
-  it.each([50, 51, 1000000])(
+  it.each([1000, 1001, 1000000])(
     'accepts budget %i and discloses reductions on an empty result',
     async (requested) => {
       routePage(emptyBody());
       const result = await run({ query: 'Nobody', size: requested });
       const out = structured<Output>(result);
-      expect(out).toMatchObject({ cap: 50, shown: 0, truncated: false });
-      expect(params()?.get('size')).toBe('50');
-      if (requested > 50) {
-        expect(out.notice).toContain(`size ${requested} reduced to 50`);
-        expect(fullText(result)).toContain(`size ${requested} reduced to 50`);
+      expect(out).toMatchObject({ cap: 1000, shown: 0, truncated: false });
+      expect(params()?.get('size')).toBe('1000');
+      if (requested > 1000) {
+        expect(out.notice).toContain(`size ${requested} reduced to 1000`);
+        expect(fullText(result)).toContain(`size ${requested} reduced to 1000`);
       }
       expect(out.notice).toContain('Nobody');
     },

@@ -52,6 +52,7 @@ import { CITATION_BUCKET_KEYS } from './vocabulary.js';
 const INSPIRE_WEB = 'https://inspirehep.net';
 const HEPDATA_WEB = 'https://www.hepdata.net';
 const SNIPPET_CHARS = 300;
+const INSTITUTION_REF = /^https:\/\/inspirehep\.net\/(?:api\/)?institutions\/(\d{1,10})\/?$/;
 
 // ─── Primitive readers ──────────────────────────────────────────────────────
 
@@ -283,7 +284,12 @@ function toPaperAuthor(author: RawLiteratureAuthor): PaperAuthor[] {
       ...opt('recid', recidFromRef(author.record)),
       ...opt('bai', idOf(author.ids, 'INSPIRE BAI')),
       ...opt('orcid', idOf(author.ids, 'ORCID')),
-      affiliations: values(author.affiliations),
+      affiliations: (author.affiliations ?? []).flatMap(({ value, record }) => {
+        const name = str(value);
+        const ref = str(record?.$ref);
+        const recid = ref === undefined ? undefined : INSTITUTION_REF.exec(ref)?.[1];
+        return name === undefined ? [] : [{ name, ...opt('recid', recid) }];
+      }),
     },
   ];
 }

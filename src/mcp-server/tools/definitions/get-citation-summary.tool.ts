@@ -9,17 +9,16 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
-  arxivVersionNotice,
   authorIdInput,
   blankAsUnset,
   documentTypesInput,
   formatAppliedFilters,
   hasEmptyQueryField,
   subjectsInput,
-  unversionArxivIds,
   yearFromInput,
   yearToInput,
 } from '@/mcp-server/tools/inputs.js';
+import { prepareLiteratureQuery } from '@/mcp-server/tools/prepare-literature-query.js';
 import { containsOrcid, routeAuthorQuery } from '@/services/inspire/identifiers.js';
 import {
   BROAD_SERIES_RECORDS,
@@ -218,9 +217,9 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'A recognized field clause has no value, or INSPIRE answered 400 to a parameter value it refuses.',
+      when: 'A recognized field clause has no value, a relation paper operand does not identify one paper, or INSPIRE refused a parameter value.',
       recovery:
-        'Give every field a value (for example "a Witten"), check cern_inspire_list_reference topic search_syntax, then retry cern_inspire_get_citation_summary.',
+        'Give each field a value (for example "a Witten"). For one paper use refersto:recid:N or citedby:recid:N. See cern_inspire_list_reference topic search_syntax, then retry cern_inspire_get_citation_summary.',
       severity: 'notice',
       thrownBy: 'service',
     },
@@ -245,7 +244,7 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
     {
       reason: 'upstream_unreadable',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'The INSPIRE body exceeded the byte ceiling, was HTML where JSON was expected, or was invalid JSON.',
+      when: 'The INSPIRE body exceeded the byte ceiling, was HTML where JSON was expected, or was invalid JSON. Also used when the literature search endpoint returns 404 during an identifier lookup.',
       recovery:
         'Retry this call in a few seconds; if it fails again, INSPIRE is likely serving an error page, so wait a minute before retrying cern_inspire_get_citation_summary.',
       thrownBy: 'service',
@@ -293,9 +292,9 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
       );
     }
 
-    const sent = unversionArxivIds(input.query ?? '');
     const inspire = getInspireService();
     const call = inspire.beginCall(ctx);
+    const notices: string[] = [];
 
     let target: {
       kind: 'author' | 'query';
@@ -327,6 +326,10 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
         query: `authors.recid:${resolved.recid}`,
       };
     } else {
+      const sent = await prepareLiteratureQuery(input.query ?? '', inspire, call, (message) =>
+        ctx.fail('invalid_query', message),
+      );
+      notices.push(...sent.notices);
       target = { kind: 'query', query: sent.query };
     }
     ctx.enrich.echo(target.query);
@@ -342,7 +345,6 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
       citationsByYear: series.status,
     });
 
-    const notices = [arxivVersionNotice(sent.rewrites)].filter((notice) => notice !== undefined);
     if (summary.citeablePapers === 0) {
       notices.push(
         'No citeable papers matched; the summary is all zeros. Check the query with cern_inspire_search_literature first.',

@@ -114,13 +114,13 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'refersto:recid:N',
       meaning:
-        'Papers that cite record N (its citations). Takes a recid only: an arXiv value selects a different set. cern_inspire_get_paper returns this query for a paper as citingQuery.',
+        'Papers that cite record N (its citations). For a paper identifier, use recid:N, arxiv:ID, eprint:ID, or doi:DOI. The literature tools resolve the identifier to a recid. cern_inspire_get_paper returns this query for a paper as citingQuery.',
       example: 'refersto:recid:1124337',
     },
     {
       term: 'citedby:recid:N',
       meaning:
-        'Papers that record N cites (its references). Takes a recid only: an arXiv value selects a different set. cern_inspire_get_paper returns this query for a paper as referencesQuery.',
+        'Papers that record N cites (its references). For a paper identifier, use recid:N, arxiv:ID, eprint:ID, or doi:DOI. The literature tools resolve the identifier to a recid. cern_inspire_get_paper returns this query for a paper as referencesQuery.',
       example: 'citedby:recid:1124337',
     },
     {
@@ -148,7 +148,8 @@ const REFERENCE: Record<Topic, Entry[]> = {
     },
     {
       term: 'recid:N',
-      meaning: 'One record by INSPIRE recid; join several with or to select a set of papers.',
+      meaning:
+        'One record by INSPIRE recid; join several with or to select a set of papers. Literature search, citation export, and citation summary follow merged recids and report the surviving recids or missing records.',
       example: 'recid:451647 or recid:1124337',
     },
     {
@@ -166,7 +167,7 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'affid:N',
       meaning:
-        "Papers linked to institution record N through an author's or supervisor's affiliation, a thesis institution, or a record-level affiliation. N is the institution recid cern_inspire_search_institutions finds by name (recid, with this query as literatureQuery), and cern_inspire_search_authors (institutionRecid) and cern_inspire_search_experiments (institutions[].recid) return. It matches record N alone, not its departments or parent institution: join several with or. As the query of cern_inspire_get_citation_summary it gives the institution's citation summary.",
+        "Papers linked to institution record N through an author's or supervisor's affiliation, a thesis institution, or a record-level affiliation. N is the institution recid cern_inspire_search_institutions finds by name (recid, with this query as literatureQuery), and that cern_inspire_get_paper (affiliations[].recid), cern_inspire_search_authors (institutionRecid), and cern_inspire_search_experiments (institutions[].recid) return. It matches record N alone, not its departments or parent institution: join several with or. As the query of cern_inspire_get_citation_summary it gives the institution's citation summary.",
       example: 'affid:902725',
     },
     {
@@ -205,7 +206,7 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'arXiv ID',
       meaning:
-        "New style NNNN.NNNNN or old style archive/NNNNNNN. INSPIRE stores it without a version suffix: the paper input of cern_inspire_get_paper strips 'arXiv:', vN (either case), and arxiv.org URLs, and cern_inspire_search_literature, cern_inspire_export_citations, and cern_inspire_get_citation_summary send an arXiv clause's ID without its vN, with a notice. refersto: and citedby: values are sent as written.",
+        "New style NNNN.NNNNN or old style archive/NNNNNNN. INSPIRE stores it without a version suffix: the paper input of cern_inspire_get_paper strips 'arXiv:', vN (either case), and arxiv.org URLs, and cern_inspire_search_literature, cern_inspire_export_citations, and cern_inspire_get_citation_summary send an arXiv clause's ID without its vN, with a notice. In refersto: and citedby: clauses, use arxiv:ID or eprint:ID to resolve the paper to its recid.",
       example: '1207.7214',
     },
     {
@@ -245,13 +246,13 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'institution recid',
       meaning:
-        "An institution's recid: cern_inspire_search_institutions finds it from a name, and institutionRecid (cern_inspire_search_authors), institutions[].recid (cern_inspire_search_experiments), and thesis.institutions[].recid (cern_inspire_get_paper) return it; select its papers with affid:N in cern_inspire_search_literature or cern_inspire_get_citation_summary.",
+        "An institution's recid: cern_inspire_search_institutions finds it from a name, and institutionRecid (cern_inspire_search_authors), institutions[].recid (cern_inspire_search_experiments), affiliations[].recid on contributors and supervisors, and thesis.institutions[].recid (cern_inspire_get_paper) return it; select its papers with affid:N in cern_inspire_search_literature or cern_inspire_get_citation_summary.",
       example: '902725',
     },
     {
       term: 'institution legacy ICN',
       meaning:
-        'The name INSPIRE records for an institution on papers: what authors[].affiliations in cern_inspire_get_paper and legacyIcn in cern_inspire_search_institutions carry, and what aff NAME matches. legacy_ICN:"NAME" as the query of cern_inspire_search_institutions finds its record, exact and case-sensitive, one name per call.',
+        'The name INSPIRE records for an institution on papers: what authors[].affiliations[].name in cern_inspire_get_paper and legacyIcn in cern_inspire_search_institutions carry, and what aff NAME matches. legacy_ICN:"NAME" as the query of cern_inspire_search_institutions finds its record, exact and case-sensitive, one name per call.',
       example: 'Tokyo U.',
     },
     {
@@ -263,7 +264,7 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'author_offset / nextAuthorOffset',
       meaning:
-        "Zero-based position in a paper's normalized available author list. Pass nextAuthorOffset to cern_inspire_get_paper as author_offset for the next bounded page; max_authors defaults to 25 and budgets above 500 use 500.",
+        "Zero-based position in a paper's normalized available author list. Pass nextAuthorOffset to cern_inspire_get_paper as author_offset for the next bounded page; max_authors defaults to 25. Request a larger budget to include more available contributors in the same call.",
       example: 'paper:1124337, author_offset:500, max_authors:100',
     },
     {

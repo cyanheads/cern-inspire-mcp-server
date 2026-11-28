@@ -16,7 +16,7 @@ import {
   pastLastPageNotice,
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
-import { getInspireService } from '@/services/inspire/inspire-service.js';
+import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import { callerEcho, identifier, inline, printUrl, quote } from '@/utils/render.js';
 
 const SORTS = ['relevance', 'mostrecent'] as const;
@@ -136,7 +136,7 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
       'Page number, starting at 1. page × effective size (after clamping) may not exceed 10,000.',
     ),
     size: blankAsUnset(z.number().int().min(1).default(10)).describe(
-      'Records per page (positive integer, default 10; above 50 uses 50).',
+      `Records per page (positive integer, default 10; above ${MAX_PAGE_SIZE} uses ${MAX_PAGE_SIZE}).`,
     ),
   }),
   output: z.object({
@@ -210,7 +210,7 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
   ],
 
   async handler(requested, ctx) {
-    const input = { ...requested, size: Math.min(requested.size, 50) };
+    const input = { ...requested, size: Math.min(requested.size, MAX_PAGE_SIZE) };
     const reduction =
       requested.size > input.size ? `size ${requested.size} reduced to ${input.size}.` : undefined;
     ctx.enrich({ truncated: false, shown: 0, cap: input.size });
