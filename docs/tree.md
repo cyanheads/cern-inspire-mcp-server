@@ -1,6 +1,6 @@
 # cern-inspire-mcp-server - Directory Structure
 
-Generated on: 2026-11-16 01:42:20
+Generated on: 2026-11-28 00:52:06
 
 ```text
 cern-inspire-mcp-server/
@@ -158,15 +158,18 @@ cern-inspire-mcp-server/
 │   │       │   ├── search-hepdata.tool.ts
 │   │       │   ├── search-institutions.tool.ts
 │   │       │   └── search-literature.tool.ts
-│   │       └── inputs.ts
+│   │       ├── inputs.ts
+│   │       └── prepare-literature-query.ts
 │   ├── services/
 │   │   ├── http/
 │   │   │   └── fetch-bounded.ts
 │   │   └── inspire/
 │   │       ├── identifiers.ts
 │   │       ├── inspire-service.ts
+│   │       ├── literature-query-clauses.ts
 │   │       ├── markup-to-text.ts
 │   │       ├── normalize.ts
+│   │       ├── query-tokens.ts
 │   │       ├── types.ts
 │   │       └── vocabulary.ts
 │   ├── utils/
@@ -181,6 +184,7 @@ cern-inspire-mcp-server/
 │   │   ├── inspire-markup.ts
 │   │   ├── inspire-upstream.ts
 │   │   ├── measure-growth.ts
+│   │   ├── recid-presence.ts
 │   │   ├── service-harness.ts
 │   │   └── tool-result.ts
 │   ├── resources/
@@ -204,6 +208,7 @@ cern-inspire-mcp-server/
 │       ├── get-citation-summary.tool.test.ts
 │       ├── get-paper.tool.test.ts
 │       ├── list-reference.tool.test.ts
+│       ├── literature-query-preparation.tool.test.ts
 │       ├── query-selection.tool.test.ts
 │       ├── search-authors.tool.test.ts
 │       ├── search-experiments.tool.test.ts

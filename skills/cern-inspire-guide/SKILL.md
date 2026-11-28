@@ -4,7 +4,7 @@ description: Use cern_inspire_* tools for HEP literature research, author or ins
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -32,7 +32,7 @@ Resolve the paper, person, experiment, or institution → inspect the selected l
 
 ## Workflows
 
-**Author or institution analysis.** Resolve a person with `cern_inspire_search_authors`, inspect their returned literature query, then use `cern_inspire_get_citation_summary` for the selected profile. Resolve an institution with `cern_inspire_search_institutions`: free text returns candidates in INSPIRE's order, and a university's papers usually sit under department records whose parent is its "(main)" record. Choose by hierarchy, related records, and paper count, and page on before concluding a unit is absent. A name copied from a paper's affiliations finds its record exactly as `legacy_ICN:"NAME"`, one name per call. Each record's `affid:N` matches that record alone; join the department and main records you mean with `or`, and say which records the figures cover. `affid:N` includes linked author/supervisor affiliations, thesis institutions, and record-level affiliations, so describe that scope rather than calling it an employee-only publication count. Compare like scopes: all citeable versus published, the same publication years, and the same self-citation treatment.
+**Author or institution analysis.** Resolve a person with `cern_inspire_search_authors`, inspect their returned literature query, then use `cern_inspire_get_citation_summary` for the selected profile. Resolve an institution with `cern_inspire_search_institutions`: free text returns candidates in INSPIRE's order, and a university's papers usually sit under department records whose parent is its "(main)" record. Choose by hierarchy, related records, and paper count, and page on before concluding a unit is absent. On a paper, use the affiliation’s `recid` directly for `affid:N`. If only `name` is available, look it up as `legacy_ICN:"NAME"`, one name per call. Each record's `affid:N` matches that record alone; join the department and main records you mean with `or`, and say which records the figures cover. `affid:N` includes linked author/supervisor affiliations, thesis institutions, and record-level affiliations, so describe that scope rather than calling it an employee-only publication count. Compare like scopes: all citeable versus published, the same publication years, and the same self-citation treatment.
 
 **Citation networks and bibliographies.** Start with `cern_inspire_get_paper` and reuse its ready-made queries for citing papers or references; the INSPIRE operators are easy to reverse (`refersto` finds citing papers, `citedby` finds references). Inspect the set with `cern_inspire_search_literature`, then call `cern_inspire_export_citations`. For a curated shortlist, export the selected literature recids joined with `or` instead of rerunning the broad discovery query. Keep query, filters, sort, and page size fixed during pagination, and preserve any coverage notices with the bibliography.
 
@@ -40,4 +40,4 @@ Resolve the paper, person, experiment, or institution → inspect the selected l
 
 ## References
 
-Call `cern_inspire_list_reference` for INSPIRE query syntax, identifier forms, document types, subjects, citation buckets, and HEPData version/DOI conventions. In particular, literature queries drop an arXiv version suffix (and say so), `refersto:`/`citedby:` take recids, not arXiv IDs, and ORCIDs resolve through author tools rather than literature queries.
+Call `cern_inspire_list_reference` for INSPIRE query syntax, identifier forms, document types, subjects, citation buckets, and HEPData version/DOI conventions. In particular, literature queries drop an arXiv version suffix (and say so), `refersto:arxiv:1207.7214` finds papers citing that preprint, and `citedby:doi:10.1016/j.physletb.2012.08.020` finds its linked references. The literature tools report the recid they used and follow merged paper recids. A recid operand uses `recid:N`. ORCIDs resolve through author tools rather than literature queries.
