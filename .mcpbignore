@@ -20,6 +20,8 @@
 /devcheck.config.json
 /logs/
 /coverage/
+/.vitest/
+/node_modules/.vitest-cache/
 /tests/
 /scripts/
 /Dockerfile
