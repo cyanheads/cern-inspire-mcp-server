@@ -7,13 +7,13 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.4.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/cern-inspire-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/cern-inspire-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/cern-inspire-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.4.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/cern-inspire-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/cern-inspire-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/cern-inspire-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/cern-inspire-mcp-server/releases/latest/download/cern-inspire-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=cern-inspire-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvY2Vybi1pbnNwaXJlLW1jcC1zZXJ2ZXIiXX0=) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22cern-inspire-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fcern-inspire-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/cern-inspire-mcp-server/releases/latest/download/cern-inspire-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22cern-inspire-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fcern-inspire-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -35,13 +35,13 @@ High-energy-physics literature from INSPIRE-HEP and the HEPData tables behind it
 
 | Tool | Description |
 |:---|:---|
-| `cern_inspire_search_literature` | Search papers with INSPIRE query syntax or free text, filtered by document type, subject, and year |
-| `cern_inspire_get_paper` | Fetch one paper's full record by recid, arXiv ID, or DOI, with its HEPData availability |
+| `cern_inspire_search_literature` | Search papers with INSPIRE query syntax or free text, filtered by document type, subject, and year, with optional facet breakdowns |
+| `cern_inspire_get_paper` | Fetch one paper's full record by recid, arXiv ID, DOI, or texkey, with optional full reference lists and HEPData availability |
 | `cern_inspire_export_citations` | Export INSPIRE's BibTeX or LaTeX `\bibitem` entries for the papers a query selects |
 | `cern_inspire_search_authors` | Find physicist profiles by name, BAI, ORCID, INSPIRE ID, or author recid |
 | `cern_inspire_get_citation_summary` | h-index, citation totals, citation buckets, and citations per year for one author or any literature query |
 | `cern_inspire_search_experiments` | Find experiments, collaborations, and facilities, with a query that selects their papers |
-| `cern_inspire_search_institutions` | Find institutions by name, exact recorded name, or recid, with the `affid:N` query that selects their papers |
+| `cern_inspire_search_institutions` | Find institutions by name, exact recorded names, or recids, with the `affid:N` query that selects their papers |
 | `cern_inspire_search_hepdata` | Find HEPData measurement records by process, observable, energy, or collaboration |
 | `cern_inspire_list_reference` | Decode query syntax, identifier forms, filter values, citation buckets, and HEPData DOIs |
 
@@ -62,26 +62,28 @@ The same record is reachable through `cern_inspire_get_paper` for clients that d
 ### `cern_inspire_search_literature` <sub>tool</sub>
 
 - INSPIRE query syntax or free text, with `sort` (`relevance`, `mostrecent`, `mostcited`), `document_types` and `subjects` (up to 4 values each, all must hold), and `year_from` / `year_to`; positive integer `size` (default 10, clamped to 1,000), paged by `page`
+- Optional `include_breakdown: true` fetches facet counts over the full matched set (document types, subjects, earliest-date years, top 20 collaborations, top 20 arXiv categories) in one parallel request, degrading with a notice if the optional facet call fails or times out
 - Only the first 10,000 results of a query are reachable: `page × effective size` beyond that fails as `beyond_result_window`; a reversed year range fails as `invalid_year_range`
-- Hits carry `recid`, title, first author, date, citation counts, arXiv ID, DOI, publication, and a 300-character abstract snippet; the page also returns `totalCount`, `nextPage`, and `appliedFilters`, and a `notice` flags queries matching over 100,000 records
+- Hits carry `recid`, optional `withdrawn` flag, title, first author, date, citation counts, arXiv ID, primary DOI and publication (preferring non-correction entries over errata/addenda/editorial notes and never additional material), and a 300-character abstract snippet; the page also returns `totalCount`, `nextPage`, and `appliedFilters`, and a `notice` flags queries matching over 100,000 records
 
 ---
 
 ### `cern_inspire_get_paper` <sub>tool</sub>
 
-- `paper` takes a recid, arXiv ID, DOI, inspirehep.net literature URL, or HEPData `ins<recid>` / hepdata.net `record/ins<recid>` URL; `resolvedAs` names the form that matched, and a miss fails as `paper_not_found`. A merged recid returns the surviving record, with `mergedFrom` naming the recid asked for
+- `paper` takes a recid, arXiv ID (including spaced `arXiv <id>` and `/html/` URLs), DOI (including `10.48550/arXiv.*` DataCite DOIs with arXiv fallback), case-sensitive INSPIRE texkey (with or without `texkey:`, `texkey `, or double quotes), inspirehep.net literature URL, or HEPData `ins<recid>` / hepdata.net `record/ins<recid>` URL; `resolvedAs` names the form that matched, and a miss or unpublished (HTTP 401) record fails as `paper_not_found`. A merged recid returns the surviving record, with `mergedFrom` naming the recid asked for
 - `max_authors` (default 25, any nonnegative integer) and `author_offset` (default 0) page through contributors; pass `nextAuthorOffset` to continue. Entries retain recorded `roles` (such as editor); an absent role stays unknown, and thesis supervisors arrive in `supervisors`. Each affiliation has a `name` and, when linked, the institution `recid` for an `affid:N` query. `authorCount` retains INSPIRE's count, falling back to the available contributor-list length
-- Thesis records add `supervisors` (every supervisor, not paged) and `thesis` (degree type, granting institutions with recids, defense date, date); `publications` entries add `cnum`, `conferenceRecid`, and `parentRecid`
-- `documents` lists public attached-document URLs with recorded filename, description, material, and full-text status; hidden and URL-less entries are omitted. Files are not downloaded. External `urls` remain separate; `citingQuery` and `referencesQuery` feed `cern_inspire_search_literature`
+- `max_references` (default 0, clamped to 5,000) and `reference_offset` (default 0) opt into the paper's full ordered reference list (`references`, `referenceCount`, `linkedReferenceCount`, `referenceOffset`, `nextReferenceOffset`), including unlinked books, software, reports, and unmatched citations that `referencesQuery` (`citedby:recid:N`) omits
+- Dossiers also carry `withdrawn`, INSPIRE public `notes`, `relatedRecords` (linked literature records such as successor/predecessor versions), `publications[].material` and non-publication `doiMaterials` qualifiers, thesis details (`supervisors` whole and `thesis`), and conference/proceedings links (`cnum`, `conferenceRecid`, `parentRecid`)
+- `documents` lists public attached-document URLs with recorded filename, description, material, and full-text status; hidden and URL-less entries are omitted. Files are not downloaded. External `urls` remain separate; `citingQuery` and `referencesQuery` (INSPIRE-linked references only) feed `cern_inspire_search_literature`
 - `hepdata.status` is `available`, `none`, or `lookup_failed`, with `recordDoi`, `latestVersion`, `tableCount`, and `hepdataUrl` when available; extra HEPData records appear in `hepdata.otherRecords`
 
 ---
 
 ### `cern_inspire_export_citations` <sub>tool</sub>
 
-- Any literature query (`recid:451647 or arxiv:1207.7214` for named papers), with the same `document_types`, `subjects`, `year_from`, `year_to`, and `sort` as search; reversed years fail as `invalid_year_range`
-- `format` is `bibtex` (default), `latex-eu`, or `latex-us`; positive integer `size` (default 10, clamped to 1,000), paged by `page` within the first 10,000 matches (beyond that, `beyond_result_window`)
-- Entries arrive verbatim from INSPIRE, each with its `texkey`; `truncated` and `nextPage` signal more results, and `appliedFilters` echoes the selection
+- Any literature query (`recid:451647 or arxiv:1207.7214` or `texkey ATLAS:2012yve or texkey Maldacena:1997re` for named papers), with the same `document_types`, `subjects`, `year_from`, `year_to`, and `sort` as search; reversed years fail as `invalid_year_range`
+- `format` is `bibtex` (default), `latex-eu`, or `latex-us`; positive integer `size` (default 10, clamped to 100), paged by `page` within the first 10,000 matches (beyond that, `beyond_result_window`). An upstream timeout or HTTP 502 on a slow page fails fast as `export_too_slow` without retrying so you can lower `size`
+- Entries arrive verbatim from INSPIRE under INSPIRE's current `texkey`; `truncated` and `nextPage` signal more results, and `appliedFilters` echoes the selection
 
 ---
 
@@ -104,14 +106,14 @@ The same record is reachable through `cern_inspire_get_paper` for clients that d
 
 ### `cern_inspire_search_experiments` <sub>tool</sub>
 
-- An experiment, collaboration, accelerator, or facility name, an INSPIRE legacy name (`CERN-LHC-CMS`), or an experiment recid (digits only); `page` (default 1) and a positive integer `limit` per page (default 5, clamped to 1,000), within the 10,000-result window; `nextPage` continues while `hasMore`
+- An experiment, collaboration, accelerator, or facility name (accented Latin free text automatically searches both the accented form and its ASCII fold in one request), an INSPIRE legacy name (`CERN-LHC-CMS`), an experiment recid (digits only), or multiple exact `legacy_name:"NAME"` clauses, `control_number:N` clauses, or bare recids joined with `OR` (up to 1,000 characters; missing entries are reported on a complete first page); `page` (default 1) and a positive integer `limit` per page (default 5, clamped to 1,000), within the 10,000-result window; `nextPage` continues while `hasMore`
 - Records carry the accelerator, host institutions, collaboration, lifecycle dates, `ongoing` (omitted when INSPIRE records neither state), INSPIRE's paper count, and a `literatureQuery` for `cern_inspire_search_literature` or `cern_inspire_get_citation_summary`
 
 ---
 
 ### `cern_inspire_search_institutions` <sub>tool</sub>
 
-- Institution name words (`University of Washington`), one exact recorded name as `legacy_ICN:"Tokyo U."` (case-sensitive, as a paper's affiliations print it), or an institution recid (digits only); positive integer `limit` (default 25, clamped to 1,000) and `page`, within the 10,000-result window
+- Institution name words (`University of Washington`; accented Latin free text automatically searches both the accented form and its ASCII fold in one request), one or more exact recorded names as `legacy_ICN:"NAME"` (case-sensitive, as a paper's affiliations print it), `control_number:N` clauses, or bare institution recids (digits only), joined with `OR` (up to 1,000 characters; missing entries are reported on a complete first page); positive integer `limit` (default 25, clamped to 1,000) and `page`, within the 10,000-result window
 - Records carry the recorded name, the hierarchy from unit to parent, institution types, cities and country codes, INSPIRE's paper count, parent, successor, and predecessor links, `inactive`, and an `affid:N` `literatureQuery` for `cern_inspire_search_literature` or `cern_inspire_get_citation_summary`; rows stay in INSPIRE's order, and a university's department records and its "(main)" record join with `or`
 
 ---
@@ -132,8 +134,8 @@ The same record is reachable through `cern_inspire_get_paper` for clients that d
 
 ### `inspire://literature/{recid}` <sub>resource</sub>
 
-- The `cern_inspire_get_paper` dossier as `application/json`, with the first 25 contributors, their recorded roles, every thesis supervisor and the thesis details, and public attached-document links
-- Takes a recid only; use the tool for arXiv IDs, DOIs, or further contributor pages. A merged recid serves the surviving record, with `mergedFrom`
+- The `cern_inspire_get_paper` dossier as `application/json`, with the first 25 contributors, their recorded roles, every thesis supervisor and the thesis details, `withdrawn` status, public `notes`, `relatedRecords`, publication/DOI `material` qualifiers, and public attached-document links
+- Takes a recid only; use the tool for arXiv IDs, DOIs, texkeys, reference lists, or further contributor pages. A merged recid serves the surviving record, with `mergedFrom`
 
 ## Features
 
@@ -144,11 +146,11 @@ INSPIRE-specific:
 - Paces requests to 12 per 5 s, under INSPIRE's limit of 15, with a cooldown after a 429; a call that can't start in time fails as `pacer_shed` with a `retryAfter`
 - 55 s budget per tool call, including queue wait and up to 2 retries
 - Requests select only the fields a tool returns; author and supervisor email addresses are never requested
-- Forgiving inputs: paper identifiers accept `arXiv:` / `doi:` prefixes, version suffixes, and arxiv.org, doi.org, or inspirehep.net URLs; author identifiers accept an orcid.org URL; literature queries drop arXiv version suffixes (`arxiv:1207.7214v2` → `arxiv:1207.7214`). The literature tools resolve explicit arXiv and DOI operands in `refersto:` and `citedby:` and follow merged `recid:N` clauses. Notices identify the rewrites
+- Forgiving inputs: paper identifiers accept `arXiv:` / `arXiv ` / `doi:` / `texkey:` / `texkey ` prefixes, version suffixes, Unicode dashes in old-style arXiv IDs, and arxiv.org (`/abs/`, `/pdf/`, `/html/`), doi.org, or inspirehep.net URLs; author identifiers accept an orcid.org URL and Unicode dashes in ORCIDs and INSPIRE IDs; query tools normalize curly double quotes to ASCII `"` outside straight quotes and regexes; literature queries drop arXiv version suffixes (`arxiv:1207.7214v2` → `arxiv:1207.7214`). The literature tools resolve explicit arXiv, DOI, and texkey operands in `refersto:` and `citedby:` and follow merged `recid:N` clauses. Notices identify the rewrites
 
 Agent-friendly output:
 
-- Positive integer result budgets above the ceiling succeed with a notice stating requested and effective values: all six paged tools use INSPIRE’s 1,000-result maximum. Defaults stay unchanged; zero, negative, and fractional budgets fail. Paging and the 10,000-result window use the effective size
+- Positive integer result budgets above the ceiling succeed with a notice stating requested and effective values: 1,000 for literature, author, experiment, institution, and HEPData searches; 100 for citation export; 5,000 for paper `max_references`. Defaults stay unchanged; zero, negative, and fractional budgets fail (except `max_authors` and `max_references`, which accept `0`). Paging and the 10,000-result window use the effective size
 - Chainable identifiers: hits carry `recid`, author profiles, experiments, and institutions carry a ready `literatureQuery`, and `cern_inspire_get_paper` returns `citingQuery` and `referencesQuery`
 - Query echo and paging state: `totalCount`, `truncated` / `shown` / `cap`, `nextPage`, `appliedFilters`, and `effectiveQuery`, plus a `notice` with next-step text on empty, capped, or suspiciously broad results
 - Discriminated fields: `hepdata.status`, `resolvedAs`, `matchedAs`, and `target.kind` let callers branch on data; typed failure reasons (`paper_not_found`, `author_not_found`, `beyond_result_window`, `inspire_rate_limited`) each carry a recovery hint
@@ -165,7 +167,7 @@ Agent-friendly output:
 
 - **No HEPData table values.** hepdata.net's bot challenge refuses the server's User-Agent, so the server never calls it. `cern_inspire_get_paper` and `cern_inspire_search_hepdata` return the record DOI and the hepdata.net page where the values are read.
 - **Malformed INSPIRE syntax mostly doesn't fail.** Literature search, citation summaries, citation export, and HEPData search reject empty recognized field clauses (`a:`, `a: not`, or `a:""`, including whitespace-only quoted values) as `invalid_query`; give each field a value (`a Witten`). Otherwise an unparsed operator widens or empties the match; zero hits or a very large `totalCount` usually means a syntax slip (`cern_inspire_list_reference` topic `search_syntax`).
-- **Selection checks cost an extra request.** Literature search verifies filtered selections and later pages; export verifies filtered first pages, first pages of 1,000 entries, and all later pages. This prevents INSPIRE's reference fallback from bypassing filters or repeating exhausted results. A required verification failure fails the call; unfiltered first pages below the export ceiling need no count request
+- **Selection checks cost an extra request.** Literature search verifies filtered selections and later pages; export verifies filtered first pages and all later pages (unfiltered first pages up to the 100-entry ceiling use a single `size + 1` probe, i.e. `size=101` at 100, with no count lookup). This prevents INSPIRE's reference fallback from bypassing filters or repeating exhausted results. A required verification failure fails the call; unfiltered first pages up to the 1,000-entry search ceiling need no count request
 - **10,000-result window.** Only the first 10,000 results of a query are reachable; narrow the query to reach the rest.
 - **Shared request queue.** All callers of one server process share one queue under INSPIRE's 15 requests per 5 s per address, so a burst can delay or shed other calls with a retryable rate-limit error.
 
@@ -212,8 +214,15 @@ The server has no settings of its own: INSPIRE needs no key, and the request pac
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of framework overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

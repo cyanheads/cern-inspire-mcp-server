@@ -2,9 +2,9 @@
 
 **Server:** cern-inspire-mcp-server
 **Version:** 0.4.0
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.24`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -19,10 +19,10 @@ Nine read-only tools, one literature resource template, and one published agent 
 
 | Upstream path | Used by |
 |:--------------|:--------|
-| `/literature` (search, `fields`-selected) | `cern_inspire_search_literature`, `cern_inspire_get_paper` (arXiv and DOI resolution included), `inspire://literature/{recid}` |
-| `/literature/<recid>` (redirects not followed, after a `recid:N` search returns no hit: where INSPIRE sends a merged recid) | `cern_inspire_get_paper`, `inspire://literature/{recid}` |
-| `/literature` with `format=` (`bibtex`, `latex-eu`, `latex-us`), plus a `fields=control_number` selection check on filtered first pages, first pages of 1,000 entries, and every later page | `cern_inspire_export_citations` |
-| `/literature/facets` (`facet_name=citation-summary`, plus `citations-by-year` in parallel unless a year bound or the self-citation exclusion is set) | `cern_inspire_get_citation_summary` |
+| `/literature` (search, `fields`-selected) | `cern_inspire_search_literature`, `cern_inspire_get_paper` (arXiv, DOI, and texkey resolution included), `inspire://literature/{recid}` |
+| `/literature/<recid>` (redirects not followed, after a `recid:N` search returns no hit: where INSPIRE sends a merged recid or flags an unpublished HTTP 401 record) | `cern_inspire_get_paper`, `inspire://literature/{recid}`, literature query recid resolution |
+| `/literature` with `format=` (`bibtex`, `latex-eu`, `latex-us`), plus a `fields=control_number` selection check on filtered first pages and every later page (unfiltered first pages up to `MAX_EXPORT_SIZE = 100` use a single `size + 1` probe) | `cern_inspire_export_citations` |
+| `/literature/facets` (`facet_name=citation-summary`, plus `citations-by-year` in parallel unless a year bound or the self-citation exclusion is set; without `facet_name` for optional `include_breakdown`) | `cern_inspire_get_citation_summary`, `cern_inspire_search_literature` |
 | `/authors` | `cern_inspire_search_authors`, author resolution in `cern_inspire_get_citation_summary` |
 | `/experiments` | `cern_inspire_search_experiments` |
 | `/institutions` | `cern_inspire_search_institutions` |
@@ -30,9 +30,9 @@ Nine read-only tools, one literature resource template, and one published agent 
 
 `cern_inspire_list_reference` serves static tables and makes no upstream call. There are no prompts. `skills/cern-inspire-guide/SKILL.md` ships through plugins, npm, Docker, and MCPB; `createApp({ skills: 'skills' })` serves `skills/list`, `skills/get`, `resources/directory/read`, the `skill://{+path}` template, and `skill://cern-inspire-guide/SKILL.md` in `resources/list`.
 
-Literature search, citation summaries, citation export, and HEPData search reject empty standalone recognized field clauses, including empty or whitespace-only quoted values (`a:""`), before upstream I/O through the shared quote-aware `hasEmptyQueryField` guard, using `invalid_query`; value negation, groups, quoted text, metadata paths and nested colon selectors remain valid. This is not complete grammar validation. The three literature-query tools (search, citation summary, export) send each arXiv clause ID without its `vN` suffix (either case), with a notice naming the rewrite. Resolve explicit arXiv, eprint, and DOI paper identifiers inside `refersto:` and `citedby:`. Check explicit literature recids for merges within the shared call budget. Preserve native nested selectors, quoted prose, and regex values. Citation export reuses search's facet/year inputs, AND semantics and `appliedFilters` echo; identical `facetParams` accompany its text page and required count lookup. Literature search verifies filtered selections and later pages; export verifies filtered first pages, first pages at size 1,000, and later pages. The parallel `fields=control_number` count detects reference fallback through reappearing required `titles`: filtered fallback means zero selected matches, while unfiltered fallback retains its total. Pages at or beyond that total are discarded. A required count failure fails the call. Below the export ceiling, an unfiltered first page probes effective size + 1 without a count lookup. Reversed year bounds fail as `invalid_year_range` before requests.
+All six query-taking tools normalize curly double quotes (`“`, `”`, `„`, `‟`) to ASCII `"` outside straight double quotes and `/regex/` literals (`normalizeQueryQuotes`, with a notice). Unicode dashes (U+2010–U+2015, U+2212) normalize to ASCII `-` only in guarded identifier shapes: old-style arXiv IDs (in `paper` and `refersto:`/`citedby:`) and ORCID / INSPIRE ID author identifiers. Literature search, citation summaries, citation export, and HEPData search reject empty standalone recognized field clauses, including empty or whitespace-only quoted values (`a:""`), before upstream I/O through the shared quote-aware `hasEmptyQueryField` guard (sharing `query-tokens.ts`'s O(n) `singleQuoteEnd` span rule so apostrophes in names, titles, and texkeys like `'tHooft:1973jz` stay ordinary characters), using `invalid_query`; value negation, groups, quoted text, metadata paths and nested colon selectors remain valid. This is not complete grammar validation. The three literature-query tools (search, citation summary, export) send each arXiv clause ID without its `vN` suffix (either case), with a notice naming the rewrite. Resolve explicit arXiv, eprint, DOI (including `10.48550/arXiv.*` DOI-first fallback), and case-sensitive texkey paper identifiers inside `refersto:` and `citedby:`. Check explicit literature recids for merges within the shared call budget (flagging missing, unindexed, or HTTP 401 unpublished recids in notices). Preserve native nested selectors, quoted prose, and regex values. `cern_inspire_search_institutions` and `cern_inspire_search_experiments` prepare queries through `prepareNamedSearchQuery` (up to 1,000 chars): multi-entry `or`/`OR` lists of exact `legacy_ICN:"…"` / `legacy_name:"…"` clauses, `control_number:N`, and bare recids rewrite bare recids and join with upper-case `OR` (reporting missing entries on a complete first page), and accented Latin free text (no `field:` prefix, no `"`, balanced parentheses) searches `(<original>) OR (<folded>)` while leaving non-Latin scripts byte-identical. Citation export reuses search's facet/year inputs, AND semantics and `appliedFilters` echo; identical `facetParams` accompany its text page and required count lookup. Literature search verifies filtered selections and later pages; export verifies filtered first pages and later pages, while every unfiltered first page up to `MAX_EXPORT_SIZE = 100` uses a single `size + 1` probe (`size=101` at 100) with no count lookup. The parallel `fields=control_number` count detects reference fallback through reappearing required `titles`: filtered fallback means zero selected matches, while unfiltered fallback retains its total. Pages at or beyond that total are discarded. A required count failure fails the call. Reversed year bounds fail as `invalid_year_range` before requests.
 
-`InspireService` (`src/services/inspire/inspire-service.ts`) owns every request: one process-wide pacer under INSPIRE's published 15 requests per 5 s per address (`limits: [{ requests: 12, perMs: 5_000 }]`, `maxConcurrent: 4`, a cooldown after a `429`), a series gate that lets at most two citations-by-year requests into that pacer at once (`maxConcurrent: 2`, since one holds a slot for up to 15 s), `withRetry` outside the pacer (2 retries), one 55 s budget per tool call opened by `beginCall(ctx)` and threaded through every request in the call, an 8 MiB byte ceiling through `fetchBounded` (`src/services/http/fetch-bounded.ts`), and a strict query-parameter allowlist, since INSPIRE silently ignores unknown parameters. There is no cache and no server-specific env var.
+`InspireService` (`src/services/inspire/inspire-service.ts`) owns every request: one process-wide pacer under INSPIRE's published 15 requests per 5 s per address (`limits: [{ requests: 12, perMs: 5_000 }]`, `maxConcurrent: 4`, a cooldown after a `429`), one shared optional-facet gate (`optionalFacetGate`, `maxConcurrent: 2`, 2 pacers total) shared across `citations-by-year` requests (up to 15 s) and optional `include_breakdown` facet requests on `search_literature` (`BREAKDOWN_TIMEOUT_MS = 10_000`, `maxRetries: 0`) so mixed optional traffic never starves required calls, `withRetry` outside the pacer (2 retries; export attempt timeouts/504 and HTTP 502 map via `mapExportSlowError` to non-retryable `export_too_slow`), one 55 s budget per tool call opened by `beginCall(ctx)` and threaded through every request in the call, an 8 MiB byte ceiling through `fetchBounded` (`src/services/http/fetch-bounded.ts`), and a strict query-parameter allowlist, since INSPIRE silently ignores unknown parameters. There is no cache and no server-specific env var.
 
 Conventions every definition follows:
 
@@ -40,13 +40,13 @@ Conventions every definition follows:
 - **Honest User-Agent only.** `cern-inspire-mcp-server/<version> (+https://github.com/cyanheads/cern-inspire-mcp-server)`. Never add a `curl`, `Wget`, or `python-requests` token, and send nothing to hepdata.net.
 - **Never request `email_addresses`.** INSPIRE's terms bar collecting them in bulk; contributors and supervisors are selected by projection, never whole, so `authors.emails` and `supervisors.emails` are never requested either.
 - **Shared inputs** live in `src/mcp-server/tools/inputs.ts`: `blankAsUnset` wraps every optional or defaulted input; `paperInput`, `documentTypesInput` / `subjectsInput` (array or comma-joined string, case-folded, up to 4, values AND together), `yearFromInput` / `yearToInput`, `authorQueryInput` / `authorIdInput`, and the `formatAppliedFilters` echo. The advertised `inputSchema` must admit every spelling a description documents, and the input must parse it: `paperInput` checks its pattern in a `.refine()`, never `.regex()`, its description names the scheme on every URL form, and the facet descriptions document only the enum array (design § Design Decisions #31).
-- **Contributor dossier.** Contributor and supervisor affiliations carry `name` and optional institution `recid`. `authors[]` retains optional recorded `roles` without inferring an author role; `authorCount` remains upstream `author_count`, falling back to the normalized available contributor-list length. `documents[]` carries public attached-document URL and optional filename, description, material, and fulltext; omit hidden:true and URL-less entries, preserve fulltext:false, and never download files. Select only the six `documents.*` projections (including hidden), never the whole object or attachment content. `supervisors[]` (contributor shape, through the same projections as authors) lists every supervisor outside author paging and `authorCount`; `thesis` comes from `thesis_info` (a name-only institution is dropped when it exactly matches a linked one); `publications[]` carries `cnum`, `conferenceRecid`, and `parentRecid`, and an entry holding only these is kept.
-- **Result budgets.** Positive integer size/limit inputs above their ceilings clamp with requested/effective notices, even for empty or short results: 1,000 for each of the six paged tools. Defaults and blank handling stay unchanged; zero, negative, fractional, and wrong-type inputs fail. All paging arithmetic, window checks, output size, and continuation use the effective budget.
+- **Contributor dossier.** Contributor and supervisor affiliations carry `name` and optional institution `recid`. `authors[]` retains optional recorded `roles` without inferring an author role; `authorCount` remains upstream `author_count`, falling back to the normalized available contributor-list length. `documents[]` carries public attached-document URL and optional filename, description, material, and fulltext; omit hidden:true and URL-less entries, preserve fulltext:false, and never download files. Select only the six `documents.*` projections (including hidden), never the whole object or attachment content. `supervisors[]` (contributor shape, through the same projections as authors) lists every supervisor outside author paging and `authorCount`; `thesis` comes from `thesis_info` (a name-only institution is dropped when it exactly matches a linked one); `publications[]` carries `cnum`, `conferenceRecid`, `parentRecid`, and optional `material`, and an entry holding only links is kept. Dossiers also expose `withdrawn`, `notes[]` (`public_notes`, omitting `hidden: true`), `relatedRecords[]` (literature `$ref`s), non-publication `doiMaterials[]`, and opt-in `references[]` (`max_references` default 0, ceiling `MAX_REFERENCES = 5_000`, `reference_offset`, selecting the 11 explicit `PAPER_REFERENCE_FIELDS` projections without `raw_refs` or emails; `referencesQuery` / `citedby:recid:N` returns INSPIRE-linked references only). Search rows expose `withdrawn` and choose primary `publication` and `doi` across three material tiers (untagged/`publication` → non-correction → `erratum`/`addendum`/`editorial note`; never `additional material`).
+- **Result budgets.** Positive integer size/limit inputs above their ceilings clamp with requested/effective notices, even for empty or short results: 1,000 (`MAX_PAGE_SIZE`) for the five search tools (`search_literature`, `search_authors`, `search_experiments`, `search_institutions`, `search_hepdata`), 100 (`MAX_EXPORT_SIZE`) for `export_citations`, and 5,000 (`MAX_REFERENCES`) for `get_paper`'s `max_references` (which accepts 0). Defaults and blank handling stay unchanged; zero (except `max_authors` and `max_references`), negative, fractional, and wrong-type inputs fail. All paging arithmetic, window checks, output size, and continuation use the effective budget.
 - **Contributor paging.** `max_authors` accepts nonnegative integers (default/blank 25) as a local slice budget. `author_offset` is zero-based (default/blank 0) and slices the normalized available contributor list. Echo `authorOffset` and optional `nextAuthorOffset` on both surfaces; issue continuation only with positive progress and available contributors remaining. Never derive continuation from `authorCount`; zero budget advises a positive budget. The resource remains first 25 at offset 0.
 - **Placeholders the server writes** in a notice, an `errors[]` recovery hint, or `format()` text outside a code span are uppercase words (`"t WORDS"`, `"a NAME"`, `collaborations.value:NAME`), never `<…>`, which a client rendering markdown to HTML drops as a tag. A code span prints `<…>` as written (list_reference's `HEPData ins<recid>` term), and `.describe()` text and the server instructions reach `tools/list` and `initialize`, not rendered markdown.
 - **Upstream text is data.** Every upstream or caller string in `format()` goes through `inline()`, `cell()`, `quote()`, `fenced()`, or `printUrl()` from `src/utils/render.ts`, and a list item that opens with one wraps it in `atLineStart()`; outside a `quote()` or `fenced()` block, no other line opens with upstream text. A caller's own query, author, or paper identifier echoed in a notice goes through `callerEcho()`, which leaves `*`, `_`, `~`, and `>` as written so the echo can be sent back, and entity-encodes only a `<` that could open a tag, comment, or autolink; an identifier value a caller copies (DOI, record DOI, report number, texkey, arXiv ID, BAI, ORCID, INSPIRE ID, other ID) goes through `identifier()`, the same rules. Error messages use `errorText()` for line/control hygiene before the framework escapes Markdown once. `structuredContent` keeps each string as received with two exceptions: the service drops Unicode tag characters at decode, and `normalize.ts` converts titles and abstracts from publisher HTML/JATS/MathML to text with `markupToText()` (LaTeX left as published).
 - **Required enrichment first.** A handler writes its required enrichment fields (`truncated` / `shown` / `cap`, `totalCount`, the echo strings) with neutral values before its first upstream call or branch, then overwrites them where the real value is known.
-- **Errors.** Every tool that reaches INSPIRE declares `inspire_rate_limited`, `pacer_shed`, and `upstream_unreadable` inline (`thrownBy: 'service'`), plus `invalid_query` when it sends a caller query; the resource declares the first three. Handler-side reasons (`paper_not_found`, `beyond_result_window`, `invalid_year_range`, `missing_target`, `author_not_identifier`, `author_not_found`) are thrown through `ctx.fail`, and tools mark caller-input reasons `severity: 'notice'`.
+- **Errors.** Every tool that reaches INSPIRE declares `inspire_rate_limited`, `pacer_shed`, and `upstream_unreadable` inline (`thrownBy: 'service'`), plus `invalid_query` when it sends a caller query and `export_too_slow` (`ServiceUnavailable`, `retryable: false`, `thrownBy: 'service'`) on `export_citations`; the resource declares the first three. Handler-side reasons (`paper_not_found` — covering misses and HTTP 401 unpublished records, `beyond_result_window`, `invalid_year_range`, `missing_target`, `author_not_identifier`, `author_not_found`) are thrown through `ctx.fail`, and tools mark caller-input reasons `severity: 'notice'`.
 - **No fabrication.** A field INSPIRE leaves out stays absent (`firstAuthor`, `ongoing`, `averageCitations`), and `format()` prints "Not available" or "not recorded" rather than a guess.
 
 ---
@@ -97,15 +97,21 @@ import { getInspireService } from '@/services/inspire/inspire-service.js';
 
 export const getPaperTool = tool('cern_inspire_get_paper', {
   title: 'Get INSPIRE paper',
-  description: "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, or DOI: …", // abridged
+  description: "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, DOI, or texkey: …", // abridged
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
-    paper: paperInput, // shared input: recid, arXiv ID, DOI, or URL forms, normalized in preprocess
+    paper: paperInput, // shared input: recid, arXiv ID, DOI, texkey, or URL forms, normalized in preprocess
     max_authors: blankAsUnset(z.number().int().min(0).default(25)).describe(
       'Most contributors to list (nonnegative integer, default 25). The upstream contributor count is in authorCount.',
     ),
     author_offset: blankAsUnset(z.number().int().min(0).default(0)).describe(
       'Zero-based position in the normalized available contributor list; use nextAuthorOffset to continue.',
+    ),
+    max_references: blankAsUnset(z.number().int().min(0).default(0)).describe(
+      'Most references to list (nonnegative integer, default 0, clamped to 5,000); 0 requests no reference fields.',
+    ),
+    reference_offset: blankAsUnset(z.number().int().min(0).default(0)).describe(
+      'Zero-based position in the normalized reference list; requires a positive max_references.',
     ),
   }),
   output: paperDossierSchema, // also the inspire://literature/{recid} resource's output
@@ -113,13 +119,13 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
     truncated: z.boolean().describe('True when available contributors remain after this page.'),
     shown: z.number().describe('Number of contributors listed.'),
     cap: z.number().describe('The max_authors cap applied.'),
-    notice: z.string().optional().describe('Guidance when the contributor list was capped or HEPData availability could not be checked.'),
+    notice: z.string().optional().describe('Guidance when the contributor or reference list was capped, a recid was merged, or HEPData availability could not be checked.'),
   },
   errors: [
     {
       reason: 'paper_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The recid, arXiv ID, or DOI matches no INSPIRE literature record.',
+      when: 'The recid, arXiv ID, DOI, or texkey matches no published INSPIRE literature record.',
       recovery: 'Find the record with cern_inspire_search_literature using title words, an author, or the arXiv number, then call cern_inspire_get_paper with its recid.',
       severity: 'notice',
     },
@@ -169,9 +175,11 @@ export const inspireLiteratureResource = resource('inspire://literature/{recid}'
 
   async handler(params, ctx) {
     const inspire = getInspireService();
-    const lookup = await inspire.getPaper(params.recid, RESOURCE_MAX_AUTHORS, inspire.beginCall(ctx));
-    if (!lookup) {
-      throw ctx.fail('paper_not_found', `No INSPIRE literature record has recid ${params.recid}.`, {
+    const lookup = await inspire.getPaper(params.recid, RESOURCE_MAX_AUTHORS, inspire.beginCall(ctx), {
+      requireHepdata: true,
+    });
+    if (lookup.kind !== 'found') {
+      throw ctx.fail('paper_not_found', `No published INSPIRE literature record for recid ${params.recid}.`, {
         recid: params.recid,
       });
     }
@@ -208,6 +216,7 @@ await createApp({
   tools: allToolDefinitions,
   resources: allResourceDefinitions,
   skills: 'skills',
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   instructions: 'cern-inspire-mcp-server reads INSPIRE-HEP (inspirehep.net), …', // abridged
   setup(core) {
     initInspireService(core.config); // the User-Agent carries core.config.mcpServerVersion
@@ -288,7 +297,8 @@ src/
   index.ts                              # createApp(): tools, resource, instructions, service setup/teardown
   mcp-server/
     tools/
-      inputs.ts                         # Shared inputs (paper, facets, years, author ids) + appliedFilters echo
+      inputs.ts                         # Shared inputs (paper, facets, years, author ids), quote normalization, empty-field guard + appliedFilters echo
+      prepare-literature-query.ts       # Shared literature query preparation (arXiv unversioning, relation paper resolution, merged/unpublished recid checks)
       definitions/
         index.ts                        # allToolDefinitions barrel
         search-literature.tool.ts
@@ -307,10 +317,12 @@ src/
     http/
       fetch-bounded.ts                  # One request: per-attempt timeout, byte ceiling, status accept-list
     inspire/
-      inspire-service.ts                # InspireService: pacer, per-call budget, retries, param allowlist, field lists
-      identifiers.ts                    # Paper and author identifier normalization and routing (matchedAs)
+      inspire-service.ts                # InspireService: pacer, shared optional-facet gate, per-call budget, retries, param allowlist, field lists
+      identifiers.ts                    # Paper, author, and named-entity identifier/query normalization and routing (matchedAs, exact OR lists, Latin folding)
+      literature-query-clauses.ts       # Recognition of explicit recid and refersto:/citedby: paper operands
       markup-to-text.ts                 # Publisher HTML/JATS/MathML and entities in titles and abstracts → text
       normalize.ts                      # Raw INSPIRE records → output shapes; absent fields stay absent
+      query-tokens.ts                   # Quote- and regex-aware tokenizer + shared O(n) singleQuoteEnd span rule
       types.ts                          # Raw upstream and normalized domain types
       vocabulary.ts                     # Document types, subjects, citation-bucket ranges
   utils/
@@ -408,7 +420,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `server.json`/`manifest.json` env-var parity (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
@@ -430,11 +442,11 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 ## Bundling
 
-`npm run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips four classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp` (`config.gypi`, Makefiles, `obj.target/`, `.deps/`, object files and debug symbols), which records the packing machine's paths — compiled `*.node` addons stay; and build-only package files — the framework's `changelog/`, `scripts/`, `templates/`, and config bases (`biome.json`, `vitest.config.base.mjs`, `config/tsconfig.base.json`), and `better-sqlite3`'s `deps/` and `src/` C sources. A server using DataCanvas therefore ships a portable bundle without the DuckDB native — `@duckdb/node-api` is an optional peer loaded lazily, so canvas tools report an actionable install hint and every other tool works normally. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected. Consumers who don't need it can delete `manifest.json` and `.mcpbignore`; `lint:packaging` skips cleanly.
+`npm run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips five classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp` (`config.gypi`, Makefiles, `obj.target/`, `.deps/`, object files and debug symbols), which records the packing machine's paths — compiled `*.node` addons stay; build-only package files — the framework's `changelog/`, `scripts/`, `templates/`, and config bases (`biome.json`, `vitest.config.base.mjs`, `config/tsconfig.base.json`), and `better-sqlite3`'s `deps/` and `src/` C sources; and dependency test suites — a `test/`, `tests/`, or `__tests__/` directory at a package's root, and `*.test.*` and `*.spec.*` scripts anywhere (a `tests/` deeper in a package can be runtime code and stays). A server using DataCanvas therefore ships a portable bundle without the DuckDB native — `@duckdb/node-api` is an optional peer loaded lazily, so canvas tools report an actionable install hint and every other tool works normally. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected. Consumers who don't need it can delete `manifest.json` and `.mcpbignore`; `lint:packaging` skips cleanly.
 
 **Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
 
-**README install badges** (Claude Desktop `.mcpb`, Cursor, VS Code) and the `base64` / `encodeURIComponent` config-generation commands are ship-time concerns — run the `polish-docs-meta` skill, which carries the badge format, layout, and generation snippets in `framework-skills/polish-docs-meta/references/readme.md`.
+**README install badges** (Claude Desktop `.mcpb`, Codex, GitHub Copilot) and the `encodeURIComponent` config-generation command are ship-time concerns — run the `polish-docs-meta` skill, which carries the badge format, layout, and generation snippets in `framework-skills/polish-docs-meta/references/readme.md`.
 
 ---
 
@@ -486,7 +498,7 @@ import { getInspireService } from '@/services/inspire/inspire-service.js';
 
 ## Checklist
 
-- [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.transform()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`)
+- [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
 - [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
@@ -497,9 +509,12 @@ import { getInspireService } from '@/services/inspire/inspire-service.js';
 - [ ] If wrapping external API: tests include at least one sparse payload case with omitted upstream fields
 - [ ] Registered in `createApp()` arrays (directly or via barrel exports)
 - [ ] Tests use `createMockContext()` from `@cyanheads/mcp-ts-core/testing`
+- [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name (lowercase `a-z`, `0-9`, `-`, `.` only); `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y <full package name>`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable (no `""`, no `${…}` besides `${PLUGIN_ROOT}`/`${PLUGIN_DATA}`): keys reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
 - [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name (never the npm scope — `lint:packaging` enforces this); `interface.shortDescription` from `package.json` description
 - [ ] `.codex-plugin/mcp.json` updated — server name key is the unscoped repo name; every user-supplied variable (API key, contact email, instance URL) is listed in `env_vars` so Codex forwards it from the user's environment. Never write `"KEY": ""` into `env` — an empty value replaces the user's exported key and is read as unset
 - [ ] `.claude-plugin/plugin.json` populated — `name`, `version`, `description`, `author`, `repository`, `license`, `keywords` from `package.json`; inline `mcpServers` entry keyed by the unscoped repo name. Every user-supplied variable is declared under `userConfig` (`type`, `title`, `description`; `sensitive: true` for keys and tokens; `required: true` or `default: ""`) and referenced from `env` as `"KEY": "${user_config.<option>}"` — mirror the `user_config` block in `manifest.json`. Never write `"KEY": ""` into `env`
+- [ ] Any new root dev path has a root-anchored line in `.mcpbignore`; `bun run bundle` and `lint:packaging` pass
+- [ ] If the server publishes a skill in root `skills/`: `lint:packaging` passes, and `field-test` verified every gate and identifier claim in it against live tool behavior
 - [ ] Every INSPIRE request goes through `InspireService` with the call opened by `inspire.beginCall(ctx)`; a new upstream parameter is added to `InspireParams` / `PARAM_NAMES`, a new field to the matching `*_FIELDS` list (never `email_addresses`), and nothing is sent to hepdata.net
 - [ ] Optional and defaulted inputs wrapped in `blankAsUnset`; paper, facet, year, and author inputs reused from `src/mcp-server/tools/inputs.ts`
 - [ ] Required enrichment written with neutral values before the first upstream call or branch
