@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-25
+
+Harden INSPIRE query and identifier parsing, add paper reference paging and search facet breakdowns, cap citation exports at 100, and enable opt-in usage reports.
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-11-27 · ⚠️ Breaking
 
 Resolve paper selectors and link contributor affiliations

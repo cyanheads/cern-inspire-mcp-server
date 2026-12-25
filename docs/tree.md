@@ -1,6 +1,6 @@
 # cern-inspire-mcp-server - Directory Structure
 
-Generated on: 2026-11-28 01:04:12
+Generated on: 2026-12-25 08:14:42
 
 ```text
 cern-inspire-mcp-server/
@@ -239,6 +239,7 @@ cern-inspire-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
