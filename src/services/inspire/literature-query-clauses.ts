@@ -1,6 +1,6 @@
 /** @fileoverview Recognition of explicit paper identifiers in INSPIRE literature queries. */
 
-import { classifyPaperId, normalizePaperId } from './identifiers.js';
+import { classifyPaperId, isTexkey, normalizePaperId } from './identifiers.js';
 import { QUERY_FIELDS, queryTokens } from './query-tokens.js';
 
 type Relation = 'refersto' | 'citedby';
@@ -8,15 +8,22 @@ type Relation = 'refersto' | 'citedby';
 type Operand =
   | { kind: 'recid'; relation: Relation | undefined; digits: string; valueStart: number }
   | { kind: 'arxiv' | 'doi'; relation: Relation; id: string }
+  | { kind: 'texkey'; relation: Relation; id: string; speculative?: true }
   | { kind: 'bare_number'; relation: Relation };
 
 /** An operand selected for preparation and its clause's source span. */
 export type LiteratureQueryClause = Operand & { start: number; end: number };
 
 const QUOTES = new Set(['"', "'"]);
-const NESTED_PAPER_FIELD = /^(recid|arxiv|eprint|doi):/i;
+const NESTED_PAPER_FIELD = /^(recid|arxiv|eprint|doi|texkey):/i;
 // Match the recid width accepted in upstream records, including comparable padded spellings.
 const RECID = /^\d{1,10}$/;
+const TEXKEY_SUFFIX = /:\d{4}[a-z]{2,3}$/;
+/** Maximum consecutive unquoted tokens joined for spaced texkeys (e.g. `van der Bij:1984bw`). */
+const MAX_TEXKEY_TOKENS = 4;
+
+const isQuoted = (text: string) =>
+  text.length >= 2 && QUOTES.has(text.charAt(0)) && text.endsWith(text.charAt(0));
 
 function argument(query: string, start: number, end: number) {
   const raw = query.slice(start, end).trimStart();
@@ -32,6 +39,7 @@ function paperOperand(
   end: number,
   field: string | undefined,
   relation: Relation | undefined,
+  speculative: boolean,
 ): Operand | undefined {
   const { value, valueStart } = argument(query, start, end);
   if (field === 'recid') {
@@ -48,9 +56,11 @@ function paperOperand(
     kind === 'arxiv' &&
     (field === 'arxiv' ||
       field === 'eprint' ||
-      (field === undefined && /^(?:\d|[a-z-]+\/)/i.test(value)))
+      (field === undefined && /^(?:\d|[a-z\u2010-\u2015\u2212-]+(?:\.[a-z]{2})?\/)/i.test(value)))
   )
     return { kind, relation, id };
+  if (kind === 'texkey' && (field === 'texkey' || (field === undefined && value === id)))
+    return speculative ? { kind, relation, id, speculative: true } : { kind, relation, id };
   return;
 }
 
@@ -104,6 +114,9 @@ export function literatureQueryClauses(query: string): LiteratureQueryClause[] {
       if (nested) {
         field = nested[0].slice(0, -1).toLowerCase();
         operandStart += nested[0].length;
+      } else if (operand.toLowerCase() === 'texkey') {
+        field = 'texkey';
+        operandStart = clauseEnd;
       }
     } else if (field !== 'recid' || colon < 0) {
       expectingValue = colon === end - 1 || (colon < 0 && QUERY_FIELDS.has(field));
@@ -120,7 +133,40 @@ export function literatureQueryClauses(query: string): LiteratureQueryClause[] {
       operandStart = next.start;
       clauseEnd = next.end;
     }
-    const operand = paperOperand(query, operandStart, clauseEnd, field || undefined, relation);
+    let joinedMultiToken = false;
+    if (relation !== undefined && (field === '' || field === 'texkey')) {
+      const current = query.slice(operandStart, clauseEnd);
+      if (
+        !isQuoted(current) &&
+        !TEXKEY_SUFFIX.test(current) &&
+        !(field === '' && /^\d+$/.test(current))
+      ) {
+        for (let extra = 1; extra < MAX_TEXKEY_TOKENS; extra++) {
+          const candidate = tokens[last + extra];
+          if (!candidate) break;
+          const text = query.slice(candidate.start, candidate.end);
+          if (isBoundary(text.toLowerCase()) || isQuoted(text)) break;
+          if (TEXKEY_SUFFIX.test(text)) {
+            if (isTexkey(query.slice(operandStart, candidate.end))) {
+              last += extra;
+              clauseEnd = candidate.end;
+              joinedMultiToken = true;
+            }
+            break;
+          }
+          if (candidate.colon >= 0) break;
+        }
+      }
+    }
+    const speculative = field === '' && joinedMultiToken;
+    const operand = paperOperand(
+      query,
+      operandStart,
+      clauseEnd,
+      field || undefined,
+      relation,
+      speculative,
+    );
     if (operand) clauses.push({ ...operand, start, end: clauseEnd });
     consumedThrough = last;
   }

@@ -162,6 +162,19 @@ describe('input', () => {
     expect(structured<Output>(result)).toMatchObject({ cap: 5, limit: 5, page: 1 });
   });
 
+  it.each([
+    ['0000\u20130002\u20139127\u20131687', 'orcid', 'ids.value:0000-0002-9127-1687'],
+    ['INSPIRE\u201300136372', 'inspire_id', 'ids.value:INSPIRE-00136372'],
+  ])('normalizes Unicode dashes in %s and routes as %s', async (query, matchedAs, q) => {
+    routePage();
+
+    const result = await run({ query });
+
+    expect(result.isError).toBeFalsy();
+    expect(params()?.get('q')).toBe(q);
+    expect(structured<Output>(result).matchedAs).toBe(matchedAs);
+  });
+
   it('reads a blank limit as unset', async () => {
     routePage();
 
@@ -357,6 +370,14 @@ describe('next-step descriptions', () => {
     expect(description).toContain('affid:N');
     expect(description).toContain('cern_inspire_search_literature');
     expect(description).toContain('cern_inspire_get_citation_summary');
+  });
+
+  it('clarifies BAI case-sensitivity differs between author lookups and literature queries', () => {
+    const baiDesc = searchAuthorsTool.output.shape.authors.element.shape.bai.description ?? '';
+
+    expect(baiDesc).toContain('cern_inspire_search_authors');
+    expect(baiDesc).toContain('cern_inspire_get_citation_summary');
+    expect(baiDesc).toContain('case-insensitive');
   });
 });
 

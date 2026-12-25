@@ -503,7 +503,9 @@ describe('per-attempt timeout and the call budget', () => {
 
     const outcome = await settle(() => h.service.getPaper(HIGGS.recid, 25, h.call()));
 
-    expect(outcome.ok && outcome.value?.paper.hepdata).toEqual({ status: 'lookup_failed' });
+    expect(
+      outcome.ok && outcome.value.kind === 'found' ? outcome.value.paper.hepdata : undefined,
+    ).toEqual({ status: 'lookup_failed' });
     expect(h.requests.filter((r) => r.path === '/api/data')).toHaveLength(3);
   });
 });
@@ -676,5 +678,97 @@ describe('caller cancellation', () => {
     );
 
     expect(outcome.ok && outcome.value.authors).toHaveLength(1);
+  });
+});
+
+describe('export_too_slow non-retried failure mapping', () => {
+  const exportPage = (size = 100, call = h.call()) =>
+    h.service.exportCitations(
+      { query: 'collaboration:ATLAS', format: 'bibtex', sort: 'relevance', page: 1, size },
+      call,
+    );
+
+  it.each([
+    ['HTTP 502', () => new Response('Bad Gateway', { status: 502 })],
+    ['HTTP 504', () => new Response('Gateway Timeout', { status: 504 })],
+  ])(
+    'fails fast in 1 attempt as export_too_slow on %s for citation exports',
+    async (_label, reply) => {
+      h.route('/literature', reply);
+
+      const error = errorOf(await settle(() => exportPage(100)));
+
+      expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(error.data).toMatchObject({
+        reason: 'export_too_slow',
+        retryable: false,
+        size: 100,
+      });
+      expect(h.requests).toHaveLength(1);
+    },
+  );
+
+  it('fails fast in 1 attempt as export_too_slow on a 15 s attempt timeout for citation exports', async () => {
+    h.dispose();
+    h = createServiceHarness({ fetch: hangingFetch() });
+    const started = Date.now();
+
+    const error = errorOf(await settle(() => exportPage(50)));
+
+    const elapsed = Date.now() - started;
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.data).toMatchObject({
+      reason: 'export_too_slow',
+      retryable: false,
+      size: 50,
+    });
+    expect(h.requests).toHaveLength(1);
+    expect(elapsed).toBeGreaterThanOrEqual(15_000);
+    expect(elapsed).toBeLessThan(20_000);
+  });
+
+  it('keeps retrying export 503, 429, and network failures', async () => {
+    script(
+      '/literature',
+      new Response('busy', { status: 503 }),
+      new Response('@article{A:2024a,\n title="T"\n}\n'),
+    );
+    const after503 = await settle(() => exportPage(10));
+    expect(after503.ok).toBe(true);
+    expect(h.requests).toHaveLength(2);
+
+    h.dispose();
+    h = createServiceHarness();
+    script(
+      '/literature',
+      rateLimitResponse('2'),
+      new Response('@article{A:2024a,\n title="T"\n}\n'),
+    );
+    const after429 = await settle(() => exportPage(10));
+    expect(after429.ok).toBe(true);
+    expect(h.requests).toHaveLength(2);
+
+    h.dispose();
+    h = createServiceHarness();
+    script('/literature', networkFailure, new Response('@article{A:2024a,\n title="T"\n}\n'));
+    const afterNetwork = await settle(() => exportPage(10));
+    expect(afterNetwork.ok).toBe(true);
+    expect(h.requests).toHaveLength(2);
+  });
+
+  it('does not map a caller-cancelled export to export_too_slow', async () => {
+    const reason = new Error('client cancelled');
+    const controller = new AbortController();
+    h.dispose();
+    h = createServiceHarness({ fetch: hangingFetch(), signal: controller.signal });
+
+    const outcome = capture(exportPage(100));
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort(reason);
+    await vi.runAllTimersAsync();
+
+    const result = await outcome;
+    expect(!result.ok && result.error).toBe(reason);
+    expect(h.requests).toHaveLength(1);
   });
 });

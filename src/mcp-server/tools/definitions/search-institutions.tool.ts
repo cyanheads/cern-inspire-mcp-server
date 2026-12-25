@@ -10,11 +10,17 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   blankAsUnset,
+  curlyQuoteNotice,
   moreResultsNotice,
+  normalizeQueryQuotes,
   pastLastPageNotice,
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
-import { isRecid } from '@/services/inspire/identifiers.js';
+import {
+  findMissingExactEntries,
+  isRecid,
+  prepareNamedSearchQuery,
+} from '@/services/inspire/identifiers.js';
 import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import { callerEcho, inline } from '@/utils/render.js';
 
@@ -129,16 +135,16 @@ function renderInstitution(i: InstitutionOutput, position: number): string[] {
 export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
   title: 'Search INSPIRE institutions',
   description:
-    'Find institutions in INSPIRE-HEP (universities, departments, laboratories) by name words, an exact recorded name, or recid, for the recid that affid:N takes. Free text (University of Washington, Tokyo) returns candidates in INSPIRE\'s order, not by size: a university\'s papers often sit under department records whose parent is its "(main)" record, so pick from each record\'s hierarchy, paper count, and related records, and page on before concluding a unit is absent. legacy_ICN:"NAME" matches one recorded name exactly and case-sensitively (legacy_ICN:"Tokyo U."), using the name in an affiliation from cern_inspire_get_paper (authors[].affiliations[].name or supervisors[].affiliations[].name). If that affiliation has a recid, pass it directly as the query. Each record carries that recorded name (legacyIcn, which aff NAME matches), hierarchy, institution types, cities, country codes, INSPIRE\'s paper count, parent, successor, and predecessor links, inactive status, and a literatureQuery (affid:N) for cern_inspire_search_literature or cern_inspire_get_citation_summary. affid:N matches one record; join several with or. Returns one page of records; request the next with page and the same limit. Only the first 10,000 results of a query are reachable.',
+    'Find institutions in INSPIRE-HEP (universities, departments, laboratories) by name words, exact recorded names, or recids, for the recid that affid:N takes. Free text (University of Washington, Tokyo) returns candidates in INSPIRE\'s order, not by size: a university\'s papers often sit under department records whose parent is its "(main)" record, so pick from each record\'s hierarchy, paper count, and related records, and page on before concluding a unit is absent. Accented Latin free text (São Paulo, Kraków, Tromsø) automatically searches both the accented form and its ASCII fold in one request; an ASCII query can still miss accented records, so try the accented spelling if an ASCII search misses. legacy_ICN:"NAME" matches a recorded name exactly and case-sensitively (legacy_ICN:"Tokyo U."), using the name in an affiliation from cern_inspire_get_paper (authors[].affiliations[].name or supervisors[].affiliations[].name); join several legacy_ICN:"NAME" clauses, control_number:N clauses, or bare recids with OR to look up a batch in one call (missing entries are reported on a complete first page). If an affiliation has a recid, pass it directly as the query. Each record carries that recorded name (legacyIcn, which aff NAME matches), hierarchy, institution types, cities, country codes, INSPIRE\'s paper count, parent, successor, and predecessor links, inactive status, and a literatureQuery (affid:N) for cern_inspire_search_literature or cern_inspire_get_citation_summary. affid:N matches one record; join several with or. Returns one page of records; request the next with page and the same limit. Only the first 10,000 results of a query are reachable.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: z
       .string()
       .trim()
       .min(1)
-      .max(200)
+      .max(1000)
       .describe(
-        'Institution name words (University of Washington, Tokyo); one exact recorded name as legacy_ICN:"NAME" (case-sensitive, e.g. legacy_ICN:"Tokyo U."; legacy_ICN clauses joined with or match nothing); or an institution recid (digits only).',
+        'Institution name words (University of Washington, Tokyo; accented Latin free text also searches its ASCII fold, while an ASCII query can still miss accented records); one or more exact recorded names as legacy_ICN:"NAME" (case-sensitive, e.g. legacy_ICN:"Tokyo U."), control_number:N clauses, or bare institution recids (digits only), joined with OR to resolve several in one call (up to 1,000 characters).',
       ),
     page: blankAsUnset(z.number().int().min(1).default(1)).describe(
       'Page number, starting at 1. page × effective limit (after clamping) may not exceed 10,000.',
@@ -186,7 +192,7 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'INSPIRE answered 400 to a parameter value it refuses.',
       recovery:
-        'Retry cern_inspire_search_institutions with plain institution name words, or one legacy_ICN:"NAME" clause with the name in double quotes.',
+        'Retry cern_inspire_search_institutions with plain institution name words, or one or more legacy_ICN:"NAME" clauses or recids joined with OR (each name in double quotes).',
       severity: 'notice',
       thrownBy: 'service',
     },
@@ -235,9 +241,13 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
       );
     }
 
+    const normalized = normalizeQueryQuotes(input.query);
+    const query = normalized.query;
+    const prepared = prepareNamedSearchQuery(query, 'legacy_ICN');
+
     const inspire = getInspireService();
     const result = await inspire.searchInstitutions(
-      { query: input.query, page: input.page, size: input.limit },
+      { query, page: input.page, size: input.limit },
       inspire.beginCall(ctx),
     );
     const shown = result.institutions.length;
@@ -245,14 +255,38 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
     ctx.enrich.total(result.total);
     ctx.log.info('Institution search completed', { total: result.total, shown, page: input.page });
 
-    const notices: string[] = reduction ? [reduction] : [];
+    const notices: string[] = [
+      ...(reduction ? [reduction] : []),
+      ...(normalized.changed ? [curlyQuoteNotice(prepared.q)] : []),
+      ...(prepared.kind === 'folded'
+        ? [
+            `Also searched the ASCII form "${callerEcho(prepared.foldedQuery)}" alongside the original query.`,
+          ]
+        : []),
+    ];
+    if (prepared.kind === 'exact_list' && input.page === 1 && !result.hasMore && shown > 0) {
+      const returnedRecids = new Set(result.institutions.map((i) => i.recid));
+      const returnedNames = new Set(
+        result.institutions.flatMap((i) => (i.legacyIcn !== undefined ? [i.legacyIcn] : [])),
+      );
+      const missing = findMissingExactEntries(prepared.entries, returnedRecids, returnedNames);
+      if (missing.length > 0) {
+        const formatted = missing.map((entry) =>
+          entry.kind === 'recid' ? `recid ${entry.value}` : callerEcho(entry.clause),
+        );
+        const caseHint = missing.some((entry) => entry.kind === 'name')
+          ? ' (legacy_ICN names are exact and case-sensitive)'
+          : '';
+        notices.push(`No INSPIRE institution matched: ${formatted.join(', ')}${caseHint}.`);
+      }
+    }
     if (shown === 0) {
       notices.push(
         result.total > 0
           ? pastLastPageNotice(input.page, result.total, input.limit)
-          : isRecid(input.query)
-            ? `No INSPIRE institution record has recid ${input.query}; search by name words or by legacy_ICN:"NAME" instead.`
-            : `No INSPIRE institution matched "${callerEcho(input.query)}". Try fewer name words or the city; legacy_ICN:"NAME" matches one recorded name exactly, case and punctuation included, using authors[].affiliations[].name or supervisors[].affiliations[].name from cern_inspire_get_paper. Pass the affiliation's recid directly when available.`,
+          : isRecid(query)
+            ? `No INSPIRE institution record has recid ${query}; search by name words or by legacy_ICN:"NAME" instead.`
+            : `No INSPIRE institution matched "${callerEcho(query)}". Try fewer name words, the city, or the accented spelling if you searched in ASCII; legacy_ICN:"NAME" matches recorded names exactly, case and punctuation included (join several with OR), using authors[].affiliations[].name or supervisors[].affiliations[].name from cern_inspire_get_paper. Pass affiliation recids directly when available.`,
       );
     }
 

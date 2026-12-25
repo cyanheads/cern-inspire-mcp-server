@@ -26,12 +26,15 @@ import {
   htmlResponse,
   jsonResponse,
   literaturePage,
+  MATERIAL_PAPERS,
   mergedRecidResponse,
   notFoundBody,
+  REFERENCE_PAPERS,
   rateLimitResponse,
   supervisorEntry,
   THESES,
   TWO_RECORD_PAPERS,
+  WITHDRAWN_PAPERS,
 } from '../fixtures/inspire-upstream.js';
 import {
   type ServiceHarness,
@@ -222,6 +225,58 @@ describe('handler', () => {
       shown: 25,
       cap: 25,
       notice: `Showing positions 1–25 of 40 available contributors; call cern_inspire_get_paper with paper "${HIGGS.recid}", author_offset 25 and max_authors 25 to continue. You may also raise max_authors.`,
+    });
+    expect(paper).toEqual(tool);
+  });
+
+  it('requests no reference projections and omits all five reference fields even when upstream includes references', async () => {
+    routeRecord(REFERENCE_PAPERS.eightfold9159);
+    routeData(emptyBody());
+
+    const paper = await read('9159');
+
+    expect(paper).toEqual(expect.schemaMatching(inspireLiteratureResource.output));
+    expect(
+      h.requests.find((r) => r.path === '/api/literature')?.params.get('fields'),
+    ).not.toContain('references');
+    expect('references' in paper).toBe(false);
+    expect('referenceCount' in paper).toBe(false);
+    expect('linkedReferenceCount' in paper).toBe(false);
+    expect('referenceOffset' in paper).toBe(false);
+    expect('nextReferenceOffset' in paper).toBe(false);
+  });
+
+  it('serves withdrawn status, public notes, related records, and material labels identically to cern_inspire_get_paper', async () => {
+    const combined = {
+      ...WITHDRAWN_PAPERS.rhic633725,
+      publication_info: MATERIAL_PAPERS.astrometry1466282.publication_info,
+      dois: MATERIAL_PAPERS.astrometry1466282.dois,
+    };
+    routeRecord(combined);
+    routeData(emptyBody());
+    const paper = await read('633725');
+    h = startHarness();
+    routeRecord(combined);
+    routeData(emptyBody());
+    const result = await runToolContract(getPaperTool, { paper: '633725' });
+
+    expect(paper).toEqual(expect.schemaMatching(inspireLiteratureResource.output));
+    expect(paper.withdrawn).toBe(true);
+    expect(paper.notes).toHaveLength(1);
+    expect(paper.relatedRecords).toEqual([{ recid: '793126', relation: 'successor' }]);
+    expect(paper.publications[1]?.material).toBe('erratum');
+    expect(paper.doiMaterials).toEqual([
+      { doi: '10.1103/PhysRevD.94.029902', material: 'erratum' },
+    ]);
+    const { truncated, shown, cap, notice, ...tool } = result.structuredContent as Record<
+      string,
+      unknown
+    >;
+    expect({ truncated, shown, cap, notice }).toEqual({
+      truncated: false,
+      shown: 0,
+      cap: 25,
+      notice: undefined,
     });
     expect(paper).toEqual(tool);
   });
@@ -418,6 +473,54 @@ describe('paper_not_found', () => {
       '/api/literature',
       '/api/literature/99999999',
     ]);
+  });
+
+  it('fails an unpublished recid (HTTP 401 on record probe) with paper_not_found and the unpublished explanation', async () => {
+    h.route('/literature', jsonResponse(emptyBody()));
+    routeData(emptyBody());
+    h.route(
+      '/literature/1593170',
+      jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }),
+    );
+
+    const error = await read('1593170').catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpError);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      message: 'INSPIRE holds a literature record that it does not publish for recid 1593170.',
+      data: { reason: 'paper_not_found', recid: '1593170' },
+    });
+  });
+
+  it('fails a merged recid whose target is unpublished (301 -> 401) with paper_not_found naming both recids', async () => {
+    h.route('/literature', jsonResponse(emptyBody()));
+    routeData(emptyBody());
+    h.route('/literature/2829718', mergedRecidResponse('1593170'));
+    h.route(
+      '/literature/1593170',
+      jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }),
+    );
+
+    const error = await read('2829718').catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(McpError);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      message:
+        'INSPIRE holds a literature record that it does not publish for recid 1593170 (merged from recid 2829718).',
+      data: { reason: 'paper_not_found', recid: '2829718' },
+    });
+  });
+
+  it('keeps an HTTP 401 from /literature search as an HTTP error, not paper_not_found', async () => {
+    h.route('/literature', jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }));
+    routeData(emptyBody());
+
+    const error = await readFailure('1593170');
+
+    expect(error.data?.reason).not.toBe('paper_not_found');
+    expect(error.data?.status).toBe(401);
   });
 
   it('fails a literature hit that carries no metadata', async () => {

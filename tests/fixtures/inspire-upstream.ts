@@ -19,6 +19,7 @@ import type {
   RawHit,
   RawInstitutionMetadata,
   RawLiteratureAuthor,
+  RawLiteratureBreakdownResponse,
   RawLiteratureMetadata,
   RawSearchEnvelope,
 } from '@/services/inspire/types.js';
@@ -283,6 +284,829 @@ export const CONFERENCE_PAPERS = {
         parent_record: { $ref: `${INSPIRE_API}/literature/568498` },
       },
     ],
+  },
+} satisfies Record<string, RawLiteratureMetadata>;
+
+// ─── Withdrawn records, public notes, and related literature records ────────
+
+/**
+ * Real INSPIRE literature records carrying `withdrawn`, `public_notes`, and
+ * `related_records` (captured live from INSPIRE-HEP).
+ */
+export const WITHDRAWN_PAPERS = {
+  /** 1887326: withdrawn, arXiv public note, editorial-note DOI, no material on publication_info. */
+  frb1887326: {
+    control_number: 1887326,
+    titles: [
+      { title: 'Sub-second periodicity in a fast radio burst' },
+      { title: 'Sub-second periodicity in a fast radio burst' },
+      { title: 'Retraction Note: Sub-second periodicity in a fast radio burst' },
+      { title: 'RETRACTED ARTICLE: Sub-second periodicity in a fast radio burst' },
+    ],
+    arxiv_eprints: [{ categories: ['astro-ph.HE'], value: '2107.08463' }],
+    dois: [
+      { value: '10.1038/s41586-022-04841-8' },
+      { material: 'publication', value: '10.1038/s41586-022-04841-8' },
+      { material: 'editorial note', value: '10.1038/s41586-026-10799-8' },
+    ],
+    publication_info: [
+      {
+        journal_title: 'Nature',
+        journal_volume: '656',
+        year: 2026,
+        page_start: '260',
+        artid: '260',
+      },
+      {
+        journal_title: 'Nature',
+        journal_volume: '607',
+        year: 2022,
+        page_start: '256',
+        page_end: '259',
+      },
+    ],
+    withdrawn: true,
+    public_notes: [{ source: 'arXiv', value: 'Updated to conform to the accepted version' }],
+  },
+  /** 2802028 (arXiv:2406.17594): withdrawn with an arXiv withdrawal note and no related_records. */
+  teleparallel2802028: {
+    control_number: 2802028,
+    titles: [{ title: 'The Classical Limit of Teleparallel Gravity' }],
+    arxiv_eprints: [{ categories: ['physics.hist-ph', 'gr-qc'], value: '2406.17594' }],
+    withdrawn: true,
+    public_notes: [{ source: 'arXiv', value: 'Withdrawn in light of new results' }],
+  },
+  /** 633725: withdrawn, unsourced superseding note, and a successor link to 793126. */
+  rhic633725: {
+    control_number: 633725,
+    titles: [
+      {
+        title:
+          'Production of Charged Pions and Hadrons in Au+Au Collisions at $\\sqrt{s_{NN}}$=130GeV',
+      },
+    ],
+    arxiv_eprints: [{ categories: ['nucl-ex'], value: 'nucl-ex/0311017' }],
+    withdrawn: true,
+    public_notes: [
+      {
+        value:
+          'Please note that the charged pion results from Au+Au collisions at sqrt{s_{NN}}=130 GeV at RHIC presented in this manuscript are superseded by the new results in a more comprehensive analysis. The paper reference is arXiv:0808.2041',
+      },
+    ],
+    related_records: [
+      { record: { $ref: `${INSPIRE_API}/literature/793126` }, relation: 'successor' },
+    ],
+  },
+  /** 1260785: non-withdrawn record with a public note and a successor link to 1268151. */
+  preliminary1260785: {
+    control_number: 1260785,
+    titles: [
+      {
+        title:
+          'Azimuthal anisotropy harmonics in ultra-central PbPb collisions at sqrts_NN = 2.76 TeV',
+      },
+    ],
+    public_notes: [{ value: 'Preliminary results' }],
+    related_records: [
+      { record: { $ref: `${INSPIRE_API}/literature/1268151` }, relation: 'successor' },
+    ],
+  },
+} satisfies Record<string, RawLiteratureMetadata>;
+
+// ─── Material-tagged DOIs and publication_info ──────────────────────────────
+
+/**
+ * Real INSPIRE literature records whose `dois` or `publication_info` carry
+ * `material` tags (erratum, addendum, editorial note, additional material, publication).
+ */
+export const MATERIAL_PAPERS = {
+  /** 1241574: erratum DOI listed before the paper's untagged DOI. */
+  atlas1241574: {
+    control_number: 1241574,
+    titles: [
+      {
+        title:
+          'Measurements of Higgs boson production and couplings in diboson final states with the ATLAS detector at the LHC',
+      },
+    ],
+    document_type: ['article'],
+    publication_info: [
+      {
+        journal_title: 'Phys.Lett.B',
+        journal_volume: '726',
+        year: 2013,
+        page_start: '88',
+        page_end: '119',
+      },
+      {
+        journal_title: 'Phys.Lett.B',
+        journal_volume: '734',
+        year: 2014,
+        page_start: '406',
+        page_end: '406',
+        material: 'erratum',
+      },
+    ],
+    dois: [
+      { material: 'erratum', value: '10.1016/j.physletb.2014.05.011' },
+      { value: '10.1016/j.physletb.2013.08.010' },
+    ],
+  },
+  /** 1450011: erratum DOI listed before the paper's untagged DOI. */
+  higgsPair1450011: {
+    control_number: 1450011,
+    titles: [
+      {
+        title:
+          'Higgs Boson Pair Production in Gluon Fusion at Next-to-Leading Order with Full Top-Quark Mass Dependence',
+      },
+    ],
+    document_type: ['article'],
+    publication_info: [
+      { journal_title: 'Phys.Rev.Lett.', journal_volume: '117', year: 2016, artid: '012001' },
+      {
+        journal_title: 'Phys.Rev.Lett.',
+        journal_volume: '117',
+        year: 2016,
+        artid: '079901',
+        material: 'erratum',
+      },
+    ],
+    dois: [
+      { material: 'erratum', value: '10.1103/PhysRevLett.117.079901' },
+      { value: '10.1103/PhysRevLett.117.012001' },
+    ],
+  },
+  /** 303390: non-correction journal pub, but the only recorded DOI is an erratum. */
+  pdg303390: {
+    control_number: 303390,
+    titles: [{ title: 'Review of particle properties. Particle Data Group' }],
+    document_type: ['article'],
+    publication_info: [
+      {
+        journal_title: 'Phys.Lett.B',
+        journal_volume: '239',
+        year: 1990,
+        page_start: '1',
+        page_end: '515',
+      },
+      {
+        journal_title: 'Phys.Lett.B',
+        journal_volume: '253',
+        year: 1991,
+        page_start: '524',
+        page_end: '527',
+        material: 'erratum',
+      },
+    ],
+    dois: [{ material: 'erratum', value: '10.1016/0370-2693(91)91762-K' }],
+  },
+  /** 1886270: erratum listed first in both publication_info and dois. */
+  aluminum1886270: {
+    control_number: 1886270,
+    titles: [
+      {
+        title:
+          'Measurement of the neutron total cross sections of aluminum at the back-n white neutron source of CSNS',
+      },
+    ],
+    document_type: ['article'],
+    publication_info: [
+      {
+        journal_title: 'Eur.Phys.J.A',
+        journal_volume: '57',
+        year: 2021,
+        page_start: '252',
+        artid: '252',
+        material: 'erratum',
+      },
+      { journal_title: 'Eur.Phys.J.A', journal_volume: '57', year: 2021, artid: '232' },
+    ],
+    dois: [
+      { material: 'erratum', value: '10.1140/epja/s10050-021-00556-y' },
+      { value: '10.1140/epja/s10050-021-00513-9' },
+    ],
+  },
+  /** 1466282: two publications (second is erratum) and erratum DOI first ahead of duplicate untagged DOIs. */
+  astrometry1466282: {
+    control_number: 1466282,
+    titles: [
+      {
+        title:
+          'Light propagation in the gravitational field of N arbitrarily moving bodies in the 1.5PN approximation for high-precision astrometry',
+      },
+    ],
+    document_type: ['article'],
+    publication_info: [
+      {
+        journal_title: 'Phys.Rev.D',
+        journal_volume: '93',
+        year: 2016,
+        artid: '103010',
+        pubinfo_freetext: 'Physical Review D 93 (2016) 103010',
+      },
+      {
+        journal_title: 'Phys.Rev.D',
+        journal_volume: '94',
+        year: 2016,
+        artid: '029902',
+        material: 'erratum',
+      },
+    ],
+    dois: [
+      { material: 'erratum', value: '10.1103/PhysRevD.94.029902' },
+      { value: '10.1103/PhysRevD.93.103010' },
+      { value: '10.1103/PhysRevD.93.103010' },
+    ],
+  },
+  /** 554931: standalone addendum pub with both untagged and addendum copies of the same DOI. */
+  nuclear554931: {
+    control_number: 554931,
+    titles: [
+      {
+        title:
+          "Tables of nuclear cross-sections and reaction rates: An Addendum to the paper 'Astrophysical reaction rates from statistical model calculations'",
+      },
+    ],
+    document_type: ['article'],
+    publication_info: [
+      {
+        journal_title: 'Atom.Data Nucl.Data Tabl.',
+        journal_volume: '79',
+        year: 2001,
+        page_start: '47',
+        page_end: '64',
+        material: 'addendum',
+      },
+    ],
+    dois: [
+      { value: '10.1006/adnd.2001.0863' },
+      { material: 'addendum', value: '10.1006/adnd.2001.0863' },
+    ],
+  },
+  /** 1735859: standalone addendum pub with duplicated addendum DOI. */
+  addendum1735859: {
+    control_number: 1735859,
+    titles: [
+      {
+        title:
+          'Addendum to “Impact of polarization observables and $B_c\\to \\tau \\nu$ on new physics explanations of the $b\\to c \\tau \\nu$ anomaly”',
+      },
+    ],
+    document_type: ['article'],
+    publication_info: [
+      {
+        journal_title: 'Phys.Rev.D',
+        journal_volume: '100',
+        year: 2019,
+        artid: '035035',
+        pubinfo_freetext: 'Phys. Rev. D 100, 035035 (2019)',
+        material: 'addendum',
+      },
+    ],
+    dois: [
+      { material: 'addendum', value: '10.1103/PhysRevD.100.035035' },
+      { material: 'addendum', value: '10.1103/PhysRevD.100.035035' },
+    ],
+  },
+  /** 459719: standalone corrigendum with only erratum publication_info and erratum DOI. */
+  corrigendum459719: {
+    control_number: 459719,
+    titles: [{ title: 'Corrigendum' }],
+    publication_info: [
+      {
+        journal_title: 'Phys.Lett.B',
+        journal_volume: '412',
+        year: 1997,
+        page_start: '240',
+        page_end: '241',
+        material: 'erratum',
+      },
+    ],
+    dois: [{ material: 'erratum', value: '10.1016/S0370-2693(97)01004-6' }],
+  },
+  /** 2104945: sole additional-material DOI and no publication_info. */
+  additionalOnly2104945: {
+    control_number: 2104945,
+    titles: [{ title: 'Additional material only' }],
+    dois: [{ material: 'additional material', value: '10.1126/science.170.3964.1295.a' }],
+  },
+  /** 1876582: conference-only publication_info and additional-material DOIs only. */
+  conferenceAdditional1876582: {
+    control_number: 1876582,
+    titles: [{ title: 'Conference contribution with additional material DOIs' }],
+    publication_info: [
+      { conference_record: { $ref: `${INSPIRE_API}/conferences/1940831` }, cnum: 'C21-12-06.2' },
+    ],
+    dois: [
+      { material: 'additional material', value: '10.5281/zenodo.5043706' },
+      { material: 'additional material', value: '10.5281/zenodo.5043707' },
+    ],
+  },
+  /** 1415087: additional material, erratum, and publication in both publication_info and dois. */
+  threeMaterials1415087: {
+    control_number: 1415087,
+    titles: [{ title: 'Three material tags' }],
+    publication_info: [
+      {
+        journal_title: 'J.Math.Phys.',
+        journal_volume: '57',
+        year: 2016,
+        artid: '024101',
+        material: 'additional material',
+      },
+      {
+        journal_title: 'J.Math.Phys.',
+        journal_volume: '55',
+        year: 2014,
+        artid: '059901',
+        material: 'erratum',
+      },
+      {
+        journal_title: 'J.Math.Phys.',
+        journal_volume: '54',
+        year: 2013,
+        artid: '053506',
+        material: 'publication',
+      },
+    ],
+    dois: [
+      { material: 'additional material', value: '10.1063/1.4940692' },
+      { material: 'erratum', value: '10.1063/1.4871778' },
+      { material: 'publication', value: '10.1063/1.4803455' },
+    ],
+  },
+} satisfies Record<string, RawLiteratureMetadata>;
+
+// ─── Reference lists (captured live from INSPIRE-HEP) ───────────────────────
+
+/**
+ * Real INSPIRE literature reference lists captured from `recid:9159`,
+ * `quant-ph` 2025 sample records (`2946091`, `3094050`, `3088191`, `2919265`,
+ * `2955570`), and zero-reference record `2802028`.
+ */
+export const REFERENCE_PAPERS = {
+  /** 9159: 36 ordered references — 23 linked to INSPIRE literature recids, 13 unlinked with publication_info. */
+  eightfold9159: {
+    control_number: 9159,
+    titles: [
+      {
+        title: 'Departures from the eightfold way: Theory of strong interaction symmetry breakdown',
+      },
+    ],
+    references: [
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '125',
+            artid: '1067',
+            page_start: '1067',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/2477` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '26',
+            artid: '222',
+            page_start: '222',
+            journal_title: 'Nucl.Phys.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/9149` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '6',
+            artid: '423',
+            page_start: '423',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/40202` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '10',
+            artid: '531',
+            page_start: '531',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/4510` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '27',
+            artid: '949',
+            page_start: '949',
+            journal_title: 'Prog.Theor.Phys.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/8640` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '132',
+            artid: '434',
+            page_start: '434',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/46572` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '9',
+            artid: '472',
+            page_start: '472',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/943141` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '26',
+            artid: '803',
+            page_start: '803',
+            journal_title: 'Nuovo Cim.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '119',
+            artid: '1410',
+            page_start: '1410',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/21794` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '2',
+            artid: '407',
+            page_start: '407',
+            journal_title: 'Annals Phys.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/12286` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '5',
+            artid: '390',
+            page_start: '390',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/40222` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '104',
+            artid: '1164',
+            page_start: '1164',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '8',
+            artid: '447',
+            page_start: '447',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/48452` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '5',
+            artid: '279',
+            page_start: '279',
+            journal_title: 'Phys.Lett.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '5',
+            artid: '283',
+            page_start: '283',
+            journal_title: 'Phys.Lett.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '10',
+            artid: '533',
+            page_start: '533',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/47685` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '11',
+            artid: '85',
+            page_start: '85',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '10',
+            artid: '457',
+            page_start: '457',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '19',
+            artid: '154',
+            page_start: '154',
+            journal_title: 'Nuovo Cim.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/12289` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '10',
+            artid: '192',
+            page_start: '192',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/1474768` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '94',
+            artid: '500',
+            page_start: '500',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/1474749` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '2',
+            artid: '7',
+            page_start: '7',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/1475827` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '114',
+            artid: '1184',
+            page_start: '1184',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '18',
+            artid: '287',
+            page_start: '287',
+            journal_title: 'Nuovo Cim.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '9',
+            artid: '319',
+            page_start: '319',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '119',
+            artid: '482',
+            page_start: '482',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/47563` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '12',
+            artid: '83',
+            page_start: '83',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/46953` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '12',
+            artid: '62',
+            page_start: '62',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/1055` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '12',
+            artid: '155',
+            page_start: '155',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/1572` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '23',
+            artid: '415',
+            page_start: '415',
+            journal_title: 'Annals Phys.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '130',
+            artid: '2132',
+            page_start: '2132',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '132',
+            artid: '1355',
+            page_start: '1355',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '9',
+            artid: '139',
+            page_start: '139',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/48497` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '130',
+            artid: '2481',
+            page_start: '2481',
+            journal_title: 'Phys.Rev.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/46843` },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '12',
+            artid: '176',
+            page_start: '176',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+      },
+      {
+        reference: {
+          publication_info: {
+            journal_volume: '12',
+            artid: '237',
+            page_start: '237',
+            journal_title: 'Phys.Rev.Lett.',
+          },
+        },
+        record: { $ref: `${INSPIRE_API}/literature/46788` },
+      },
+    ],
+  },
+  /** Captured quant-ph 2025 edge-case references: URL-only, ISBN + DOI + misc, report_numbers, arxiv_eprint + title, misc-only, and label-only splitter artifacts. */
+  quantPhEdgeCases: {
+    control_number: 2946091,
+    titles: [{ title: 'Captured quant-ph reference edge cases' }],
+    references: [
+      // 2946091 #214: label + URL only (kept)
+      { reference: { label: '214', urls: [{ value: 'https://www.cdot.in' }] } },
+      // 2919265: label-only splitter artifacts (dropped)
+      { reference: { label: 'quant-ph' } },
+      { reference: { label: 'hep-th' } },
+      // 3094050 Agr10: ISBN + DOI + authors + misc + year-only pubinfo
+      {
+        reference: {
+          isbn: '9780470505113',
+          dois: ['10.1002/9780470918524'],
+          label: 'Agr10',
+          publication_info: { year: 2010 },
+          misc: [': Fiber-Optic Communication Systems. 4 th edition. John', '& Sons'],
+          authors: [{ full_name: 'Agrawal, G.P.' }],
+        },
+      },
+      // 3088191 #132: report_numbers + misc
+      {
+        reference: {
+          label: '132',
+          misc: [
+            'ATLAS Software and Computing HL-LHC Roadmap. Tech. rep. 182. Geneva:',
+            '(Cited on p: 42). url:',
+          ],
+          report_numbers: ['CERN-2022'],
+        },
+      },
+      // 2946091 #34: linked record + arxiv_eprint + title + authors + misc
+      {
+        record: { $ref: `${INSPIRE_API}/literature/2697017` },
+        reference: {
+          arxiv_eprint: '0811.3171',
+          label: '34',
+          publication_info: { year: 2009 },
+          title: { title: 'Quantum algorithm for linear systems of equations' },
+          misc: ['arXiv preprint'],
+          authors: [
+            { full_name: 'W., Harrow A.' },
+            { full_name: 'A., Hassidim' },
+            { full_name: 'S., Lloyd' },
+          ],
+        },
+      },
+      // 3094050 HY12: misc-only with label
+      { reference: { label: 'HY12', misc: ['He, B'] } },
+      // 2955570 #14: URL + title + authors + misc
+      {
+        reference: {
+          urls: [{ value: 'http://steck.us/alkalidata' }],
+          label: '14',
+          publication_info: { year: 2010 },
+          title: { title: 'Cesium D Line Data' },
+          misc: ['available online at', '(revision 2.1.4, 23 December)'],
+          authors: [{ full_name: 'Steck, Daniel A.' }],
+        },
+      },
+    ],
+  },
+  /** 2802028: record omitting references altogether (0 references). */
+  zeroRefs2802028: {
+    control_number: 2802028,
+    titles: [{ title: 'The Classical Limit of Teleparallel Gravity' }],
   },
 } satisfies Record<string, RawLiteratureMetadata>;
 
@@ -842,3 +1666,65 @@ export const rateLimitResponse = (retryAfter?: string): Response =>
     status: 429,
     ...(retryAfter !== undefined && { headers: { 'retry-after': retryAfter } }),
   });
+
+// ─── Literature breakdown facets ────────────────────────────────────────────
+
+/**
+ * Real `/literature/facets` (no `facet_name`) bodies captured from INSPIRE on
+ * 2026-12-25 (with `author` trimmed to representative entries while preserving
+ * `author`, `author_count`, and `rpp` keys so normalization dropping them is
+ * verified against real shapes).
+ */
+export const CAPTURED_BREAKDOWN = {
+  /** `q=affid:903138&earliest_date=2026--2026`: 161 papers, 14 subjects, 3 doc types, 20 arXiv cats, 3 collaborations, 1 year (`2026`, epoch-ms `1767225600000`). */
+  affid903138_2026:
+    '{"took":15,"timed_out":false,"_shards":{"total":6,"successful":6,"skipped":0,"failed":0},"hits":{"total":{"value":161,"relation":"eq"},"max_score":null,"hits":[]},"aggregations":{"arxiv_categories":{"meta":{"title":"arXiv Category","type":"checkbox","order":7},"doc_count_error_upper_bound":0,"sum_other_doc_count":11,"buckets":[{"key":"hep-th","doc_count":109},{"key":"gr-qc","doc_count":34},{"key":"hep-ph","doc_count":33},{"key":"cond-mat.str-el","doc_count":26},{"key":"astro-ph.CO","doc_count":24},{"key":"astro-ph.HE","doc_count":23},{"key":"astro-ph.GA","doc_count":15},{"key":"math-ph","doc_count":14},{"key":"math.MP","doc_count":14},{"key":"quant-ph","doc_count":14},{"key":"astro-ph.IM","doc_count":7},{"key":"hep-ex","doc_count":6},{"key":"cs.AI","doc_count":5},{"key":"hep-lat","doc_count":5},{"key":"math.CO","doc_count":5},{"key":"math.QA","doc_count":5},{"key":"physics.data-an","doc_count":3},{"key":"astro-ph.SR","doc_count":2},{"key":"cs.CV","doc_count":2},{"key":"cs.LG","doc_count":2}]},"rpp":{"meta":{"is_filter_aggregation":true,"title":"Exclude RPP","type":"checkbox","order":3},"buckets":[{"key":"Exclude Review of Particle Physics","doc_count":161}]},"author":{"meta":{"split":true,"title":"Author","type":"checkbox","order":5},"doc_count_error_upper_bound":8,"sum_other_doc_count":3927,"buckets":[{"key":"1009030_Peter Galison","doc_count":8},{"key":"1018121_Nima Arkani-Hamed","doc_count":6}]},"subject":{"meta":{"title":"Subject","type":"checkbox","order":6},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"Theory-HEP","doc_count":108},{"key":"Astrophysics","doc_count":49},{"key":"Gravitation and Cosmology","doc_count":36},{"key":"Phenomenology-HEP","doc_count":32},{"key":"Condensed Matter","doc_count":26},{"key":"Math and Math Physics","doc_count":23},{"key":"Quantum Physics","doc_count":16},{"key":"Instrumentation","doc_count":8},{"key":"Computing","doc_count":7},{"key":"Experiment-HEP","doc_count":6},{"key":"Lattice","doc_count":5},{"key":"Data Analysis and Statistics","doc_count":3},{"key":"General Physics","doc_count":2},{"key":"Experiment-Nucl","doc_count":1}]},"collaboration":{"meta":{"title":"Collaboration","type":"checkbox","order":8},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"Event Horizon Telescope","doc_count":8},{"key":"MAGIC","doc_count":1},{"key":"VAPOLA","doc_count":1}]},"doc_type":{"meta":{"bucket_help":{"published":{"link":"https://help.inspirehep.net/knowledge-base/faq/#faq-published","text":"Published papers are believed to have undergone rigorous peer review."}},"title":"Document Type","type":"checkbox","order":4},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"article","doc_count":160},{"key":"published","doc_count":36},{"key":"conference paper","doc_count":1}]},"author_count":{"meta":{"title":"Number of authors","type":"checkbox","order":2},"buckets":[{"key":"Single author","from":1.0,"to":2.0,"doc_count":27},{"key":"10 authors or fewer","from":1.0,"to":11.0,"doc_count":145}]},"earliest_date":{"meta":{"title":"Date of paper","type":"range","order":1},"buckets":[{"key_as_string":"2026","key":1767225600000,"doc_count":161}]}}}',
+  /** `q=refersto:recid:451647&doc_type=published&subject=Theory-HEP&earliest_date=2020--2026`: 3,949 citing papers across 2020–2026. */
+  refersto451647_filtered:
+    '{"took":335,"timed_out":false,"_shards":{"total":6,"successful":6,"skipped":0,"failed":0},"hits":{"total":{"value":3949,"relation":"eq"},"max_score":null,"hits":[]},"aggregations":{"arxiv_categories":{"meta":{"title":"arXiv Category","type":"checkbox","order":7},"doc_count_error_upper_bound":3,"sum_other_doc_count":180,"buckets":[{"key":"hep-th","doc_count":3760},{"key":"gr-qc","doc_count":1422},{"key":"hep-ph","doc_count":422}]},"rpp":{"meta":{"is_filter_aggregation":true,"title":"Exclude RPP","type":"checkbox","order":3},"buckets":[{"key":"Exclude Review of Particle Physics","doc_count":3949}]},"author":{"meta":{"split":true,"title":"Author","type":"checkbox","order":5},"doc_count_error_upper_bound":24,"sum_other_doc_count":9734,"buckets":[{"key":"986765_Tadashi Takayanagi","doc_count":35}]},"subject":{"meta":{"title":"Subject","type":"checkbox","order":6},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"Theory-HEP","doc_count":3949},{"key":"Gravitation and Cosmology","doc_count":1444},{"key":"Condensed Matter","doc_count":429}]},"collaboration":{"meta":{"title":"Collaboration","type":"checkbox","order":8},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"HLFHS","doc_count":2},{"key":"Monte Carlo String/M-theory (MCSMC)","doc_count":2},{"key":"MCSMC","doc_count":1}]},"doc_type":{"meta":{"title":"Document Type","type":"checkbox","order":4},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[{"key":"published","doc_count":3949},{"key":"article","doc_count":3926},{"key":"review","doc_count":40}]},"author_count":{"meta":{"title":"Number of authors","type":"checkbox","order":2},"buckets":[{"key":"Single author","from":1.0,"to":2.0,"doc_count":733}]},"earliest_date":{"meta":{"title":"Date of paper","type":"range","order":1},"buckets":[{"key_as_string":"2020","key":1577836800000,"doc_count":601},{"key_as_string":"2021","key":1609459200000,"doc_count":534},{"key_as_string":"2022","key":1640995200000,"doc_count":573},{"key_as_string":"2023","key":1672531200000,"doc_count":605},{"key_as_string":"2024","key":1704067200000,"doc_count":645},{"key_as_string":"2025","key":1735689600000,"doc_count":664},{"key_as_string":"2026","key":1767225600000,"doc_count":327}]}}}',
+  /** `q=recid:999999999`: zero-hit facets response with empty bucket arrays. */
+  zeroHit:
+    '{"took":11,"timed_out":false,"_shards":{"total":6,"successful":6,"skipped":0,"failed":0},"hits":{"total":{"value":0,"relation":"eq"},"max_score":null,"hits":[]},"aggregations":{"arxiv_categories":{"meta":{"title":"arXiv Category","type":"checkbox","order":7},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[]},"rpp":{"meta":{"is_filter_aggregation":true,"title":"Exclude RPP","type":"checkbox","order":3},"buckets":[]},"author":{"meta":{"split":true,"title":"Author","type":"checkbox","order":5},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[]},"subject":{"meta":{"title":"Subject","type":"checkbox","order":6},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[]},"collaboration":{"meta":{"title":"Collaboration","type":"checkbox","order":8},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[]},"doc_type":{"meta":{"bucket_help":{"published":{"link":"https://help.inspirehep.net/knowledge-base/faq/#faq-published","text":"Published papers are believed to have undergone rigorous peer review."}},"title":"Document Type","type":"checkbox","order":4},"doc_count_error_upper_bound":0,"sum_other_doc_count":0,"buckets":[]},"author_count":{"meta":{"title":"Number of authors","type":"checkbox","order":2},"buckets":[]},"earliest_date":{"meta":{"title":"Date of paper","type":"range","order":1},"buckets":[]}}}',
+} as const;
+
+/** Builds a `/literature/facets` breakdown response with overrides for sparse or custom cases. */
+export function literatureBreakdownBody(
+  overrides: {
+    arxivCategories?: { doc_count?: number; key?: string }[];
+    collaborations?: { doc_count?: number; key?: string }[];
+    documentTypes?: { doc_count?: number; key?: string }[];
+    subjects?: { doc_count?: number; key?: string }[];
+    total?: number;
+    years?: { doc_count?: number; key?: number; key_as_string?: string }[];
+  } = {},
+): RawLiteratureBreakdownResponse {
+  return {
+    hits: { total: { value: overrides.total ?? 161, relation: 'eq' } },
+    aggregations: {
+      doc_type: {
+        buckets: overrides.documentTypes ?? [
+          { key: 'article', doc_count: 160 },
+          { key: 'published', doc_count: 36 },
+        ],
+      },
+      subject: {
+        buckets: overrides.subjects ?? [
+          { key: 'Theory-HEP', doc_count: 108 },
+          { key: 'Astrophysics', doc_count: 49 },
+        ],
+      },
+      earliest_date: {
+        buckets: overrides.years ?? [{ key_as_string: '2026', key: 1767225600000, doc_count: 161 }],
+      },
+      collaboration: {
+        buckets: overrides.collaborations ?? [{ key: 'Event Horizon Telescope', doc_count: 8 }],
+      },
+      arxiv_categories: {
+        buckets: overrides.arxivCategories ?? [
+          { key: 'hep-th', doc_count: 109 },
+          { key: 'gr-qc', doc_count: 34 },
+        ],
+      },
+    },
+  };
+}

@@ -1,5 +1,7 @@
 /** @fileoverview Quote- and regex-aware tokens shared by the literature query rewrites. */
 
+import { isTexkey } from './identifiers.js';
+
 /** A token's source span, and the first colon outside quotes or a regex. */
 export interface QueryToken {
   colon: number;
@@ -22,6 +24,80 @@ export const QUERY_FIELDS = new Set(
 );
 
 const DOI_PREFIX = /^(?:[a-z._-]+:)*10\.\d{4,9}\//i;
+const FIELD_NAME_BEFORE_COLON = /^[a-z_][a-z0-9_.-]*$/i;
+const isBoolOp = (word: string) => word === 'and' || word === 'or' || word === 'not';
+
+/**
+ * When `query[index]` is a `'` that opens a valid single-quoted span — at a token
+ * start (`index === tokenStart`) or directly after `:`, and closed by the next
+ * unescaped `'` (honoring `\` escapes) followed by whitespace, `)`, or end of
+ * query — returns the index of that closing `'`. Otherwise returns `-1`, leaving
+ * apostrophes in names, titles, and texkeys as ordinary characters.
+ *
+ * Bails (`-1`) if the candidate span contains an unescaped `"`, opens on a texkey
+ * token (e.g. `'tHooft:1973jz`), or crosses an unquoted clause boundary after
+ * whitespace (a recognized or valued `field:` selector, or a boolean operator
+ * followed by a recognized `QUERY_FIELDS` short operator).
+ *
+ * Strictly O(n) across a scan: every failed lookahead stops at or before the first
+ * unescaped `'`, and every eligible opener is itself unescaped, so failed lookahead
+ * spans are pairwise disjoint.
+ */
+export function singleQuoteEnd(query: string, index: number, tokenStart: number): number {
+  if (query[index] !== "'" || (index !== tokenStart && query[index - 1] !== ':')) return -1;
+  let wordStart = -1;
+  let wordCount = 0;
+  let prevWasBool = false;
+  let wordColon = -1;
+
+  const finishWord = (end: number): boolean => {
+    if (wordStart < 0 || wordStart >= end) return true;
+    const raw = query.slice(wordStart, end);
+    if (wordCount === 0 && wordColon >= 0 && isTexkey(query.slice(index, end))) {
+      return false;
+    }
+    if (wordCount > 0 && wordColon >= 0) {
+      let prefixStart = wordStart;
+      while (prefixStart < wordColon && query[prefixStart] === '(') prefixStart++;
+      const prefix = query.slice(prefixStart, wordColon);
+      if (
+        QUERY_FIELDS.has(prefix.toLowerCase()) ||
+        (wordColon + 1 < end && FIELD_NAME_BEFORE_COLON.test(prefix))
+      ) {
+        return false;
+      }
+    }
+    let bareStart = wordStart;
+    while (bareStart < end && query[bareStart] === '(') bareStart++;
+    const lower = (bareStart === wordStart ? raw : query.slice(bareStart, end)).toLowerCase();
+    if (prevWasBool && QUERY_FIELDS.has(lower)) return false;
+    prevWasBool = isBoolOp(lower);
+    wordCount++;
+    wordStart = -1;
+    wordColon = -1;
+    return true;
+  };
+
+  for (let j = index + 1; j < query.length; j++) {
+    const c = query.charAt(j);
+    if (c === '\\') {
+      if (wordStart < 0) wordStart = j;
+      j++;
+    } else if (c === '"') {
+      return -1;
+    } else if (c === "'") {
+      if (!finishWord(j)) return -1;
+      const next = query[j + 1];
+      return next === undefined || next === ')' || /\s/.test(next) ? j : -1;
+    } else if (/\s/.test(c)) {
+      if (!finishWord(j)) return -1;
+    } else {
+      if (wordStart < 0) wordStart = j;
+      if (c === ':' && wordColon < 0) wordColon = j;
+    }
+  }
+  return -1;
+}
 
 /** Paired parentheses inside whitespace-free atoms. Built lazily for an unquoted DOI. */
 function atomParentheses(query: string): Map<number, number> {
@@ -69,11 +145,14 @@ export function* queryTokens(query: string): Generator<QueryToken> {
         i = end;
       } else if (c === ')' || /\s/.test(c)) {
         break;
-      } else if (c === '"' || c === "'" || (c === '/' && (i === start || query[i - 1] === ':'))) {
+      } else if (c === '"' || (c === '/' && (i === start || query[i - 1] === ':'))) {
         for (i++; i < query.length && query[i] !== c; i++) {
           if (query[i] === '\\') i++;
         }
         i++;
+      } else if (c === "'") {
+        const end = singleQuoteEnd(query, i, start);
+        i = end >= 0 ? end + 1 : i + 1;
       } else {
         if (c === ':' && colon < 0) colon = i;
         i++;

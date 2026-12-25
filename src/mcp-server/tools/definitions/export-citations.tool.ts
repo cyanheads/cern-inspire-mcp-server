@@ -9,9 +9,11 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   blankAsUnset,
+  curlyQuoteNotice,
   documentTypesInput,
   formatAppliedFilters,
   hasEmptyQueryField,
+  normalizeQueryQuotes,
   pastLastPageNotice,
   RESULT_WINDOW,
   subjectsInput,
@@ -19,7 +21,7 @@ import {
   yearToInput,
 } from '@/mcp-server/tools/inputs.js';
 import { prepareLiteratureQuery } from '@/mcp-server/tools/prepare-literature-query.js';
-import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
+import { getInspireService, MAX_EXPORT_SIZE } from '@/services/inspire/inspire-service.js';
 import { callerEcho, fenced, identifier } from '@/utils/render.js';
 
 const FORMATS = ['bibtex', 'latex-eu', 'latex-us'] as const;
@@ -27,7 +29,7 @@ const SORTS = ['relevance', 'mostrecent', 'mostcited'] as const;
 
 export const exportCitationsTool = tool('cern_inspire_export_citations', {
   title: 'Export INSPIRE citations',
-  description: `Export INSPIRE-HEP's citation entries for the papers a literature query selects, as BibTeX or LaTeX \\bibitem entries (EU or US style), keyed by INSPIRE texkeys and ready to paste into a bibliography. Name specific papers with "recid:451647 or arxiv:1207.7214 or doi:10.1016/…", or export a topic, author, or citing set with any query cern_inspire_search_literature accepts. Up to ${MAX_PAGE_SIZE} entries per page; page through larger sets (only the first 10,000 matches are reachable). Entries are INSPIRE's verbatim text (long author lists arrive abbreviated as "First, Name and others").`,
+  description: `Export INSPIRE-HEP's citation entries for the papers a literature query selects, as BibTeX or LaTeX \\bibitem entries (EU or US style), keyed by INSPIRE texkeys and ready to paste into a bibliography. Name specific papers with "recid:451647 or arxiv:1207.7214 or doi:10.1016/…" or "texkey ATLAS:2012yve or texkey Maldacena:1997re", or export a topic, author, or citing set with any query cern_inspire_search_literature accepts. Up to ${MAX_EXPORT_SIZE} entries per page; page through larger sets (only the first 10,000 matches are reachable). Entries are INSPIRE's verbatim text under INSPIRE's current texkey (long author lists arrive abbreviated as "First, Name and others").`,
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: z
@@ -36,7 +38,7 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
       .min(1)
       .max(1000)
       .describe(
-        'Literature query selecting the papers to cite, narrowed by the same document_types, subjects, year_from and year_to filters as search. Named papers: "recid:451647 or arxiv:1207.7214 or doi:10.1016/j.physletb.2012.08.020". Or a topic ("t higgs and topcite 500+"), an author ("a Edward.Witten.1"), or citing papers ("refersto:recid:451647"). Empty recognized field clauses such as a: or a:"" (including whitespace-only quoted values) are invalid; other syntax is passed through without complete grammar validation. See cern_inspire_list_reference topic search_syntax.',
+        'Literature query selecting the papers to cite, narrowed by the same document_types, subjects, year_from and year_to filters as search. Named papers: "recid:451647 or arxiv:1207.7214 or doi:10.1016/j.physletb.2012.08.020", or "texkey A or texkey B" (older texkeys match too, and exported entries return under INSPIRE\'s current key, e.g. Chatrchyan:2012ufa exports as CMS:2012qbp). Or a topic ("t higgs and topcite 500+"), an author ("a Edward.Witten.1"), or citing papers ("refersto:recid:451647"). Empty recognized field clauses such as a: or a:"" (including whitespace-only quoted values) are invalid; other syntax is passed through without complete grammar validation. See cern_inspire_list_reference topic search_syntax.',
       ),
     format: blankAsUnset(z.enum(FORMATS).default('bibtex')).describe(
       'Entry format: bibtex (default), latex-eu, or latex-us (\\bibitem entries in European or US style).',
@@ -52,7 +54,7 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
       'Page number, starting at 1. page × effective size (after clamping) may not exceed 10,000.',
     ),
     size: blankAsUnset(z.number().int().min(1).default(10)).describe(
-      `Entries per page (positive integer, default 10; above ${MAX_PAGE_SIZE} uses ${MAX_PAGE_SIZE}).`,
+      `Entries per page (positive integer, default 10; above ${MAX_EXPORT_SIZE} uses ${MAX_EXPORT_SIZE}).`,
     ),
   }),
   // The sibling top-N tools (search_authors, search_experiments, search_institutions) call their cap `limit`.
@@ -111,7 +113,7 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'page × effective size (after clamping) exceeds the 10,000 results INSPIRE serves for one query.',
       recovery:
-        'Narrow the query with tighter terms, such as a date range ("and date > 2015") or a collaboration, until it matches under 10,000 papers, then page again with cern_inspire_export_citations.',
+        'Narrow the query with tighter terms, such as a date range ("and de > 2015") or a collaboration, until it matches under 10,000 papers, then page again with cern_inspire_export_citations.',
       severity: 'notice',
     },
     {
@@ -121,6 +123,15 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
       recovery:
         'Give each field a value (for example "a Witten"). For one paper use refersto:recid:N or citedby:recid:N. See cern_inspire_list_reference topic search_syntax, then retry cern_inspire_export_citations.',
       severity: 'notice',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'export_too_slow',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'INSPIRE timed out or returned HTTP 502 while rendering citation entries for this page size.',
+      recovery:
+        'Retry cern_inspire_export_citations with a smaller size (for example 50 or 25), or narrow the query before paging.',
+      retryable: false,
       thrownBy: 'service',
     },
     {
@@ -152,7 +163,7 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
   ],
 
   async handler(requested, ctx) {
-    const input = { ...requested, size: Math.min(requested.size, MAX_PAGE_SIZE) };
+    const input = { ...requested, size: Math.min(requested.size, MAX_EXPORT_SIZE) };
     const reduction =
       requested.size > input.size ? `size ${requested.size} reduced to ${input.size}.` : undefined;
     const filters = {
@@ -168,7 +179,8 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
       appliedFilters: formatAppliedFilters({ sort: input.sort, ...filters }),
     });
 
-    if (hasEmptyQueryField(input.query)) {
+    const normalized = normalizeQueryQuotes(input.query);
+    if (hasEmptyQueryField(normalized.query)) {
       throw ctx.fail(
         'invalid_query',
         'A recognized INSPIRE field clause has no value; use "a Witten", for example.',
@@ -195,7 +207,7 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
 
     const inspire = getInspireService();
     const call = inspire.beginCall(ctx);
-    const sent = await prepareLiteratureQuery(input.query, inspire, call, (message) =>
+    const sent = await prepareLiteratureQuery(normalized.query, inspire, call, (message) =>
       ctx.fail('invalid_query', message),
     );
     const result = await inspire.exportCitations(
@@ -219,7 +231,11 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
       truncated: result.truncated,
     });
 
-    const notices = reduction ? [reduction, ...sent.notices] : sent.notices;
+    const notices = [
+      ...(reduction ? [reduction] : []),
+      ...(normalized.changed ? [curlyQuoteNotice(sent.query)] : []),
+      ...sent.notices,
+    ];
     if (shown === 0) {
       notices.push(emptyPageNotice({ ...input, query: sent.query }, result.total));
     }
@@ -232,8 +248,8 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
         !reachable
           ? 'INSPIRE serves only the first 10,000 results of a query; narrow it with tighter terms, such as a date range or a collaboration, to export the rest.'
           : `More papers matched; request page ${nextPage} with size ${input.size}${
-              input.page === 1 && input.size < MAX_PAGE_SIZE
-                ? `, or page 1 with a larger size (up to ${MAX_PAGE_SIZE}) to export more per call`
+              input.page === 1 && input.size < MAX_EXPORT_SIZE
+                ? `, or page 1 with a larger size (up to ${MAX_EXPORT_SIZE}) to export more per call`
                 : ''
             }.`,
       );

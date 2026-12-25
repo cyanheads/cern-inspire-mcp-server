@@ -47,12 +47,18 @@ export interface RawPublicationInfo {
   conference_record?: RawRef;
   journal_title?: string;
   journal_volume?: string;
+  material?: string;
   page_end?: string;
   page_start?: string;
   /** The record the contribution appears in: a proceedings volume or a book. */
   parent_record?: RawRef;
   pubinfo_freetext?: string;
   year?: number;
+}
+
+export interface RawLiteratureDoi {
+  material?: string;
+  value?: string;
 }
 
 /** A contributor in `authors`, or a thesis supervisor in `supervisors` (the same shape). */
@@ -69,6 +75,22 @@ export interface RawThesisInfo {
   defense_date?: string;
   degree_type?: string;
   institutions?: { name?: string; record?: RawRef }[];
+}
+
+export interface RawReferenceItem {
+  record?: RawRef;
+  reference?: {
+    arxiv_eprint?: string;
+    authors?: { full_name?: string }[];
+    dois?: string[];
+    isbn?: string;
+    label?: string;
+    misc?: string[];
+    publication_info?: RawPublicationInfo;
+    report_numbers?: string[];
+    title?: { title?: string };
+    urls?: { value?: string }[];
+  };
 }
 
 export interface RawLiteratureMetadata {
@@ -92,7 +114,7 @@ export interface RawLiteratureMetadata {
     fulltext?: boolean;
     hidden?: boolean;
   }[];
-  dois?: RawValue[];
+  dois?: RawLiteratureDoi[];
   earliest_date?: string;
   first_author?: { full_name?: string; recid?: number };
   imprints?: { date?: string }[];
@@ -101,8 +123,11 @@ export interface RawLiteratureMetadata {
   license?: { imposing?: string; license?: string; material?: string; url?: string }[];
   number_of_pages?: number;
   preprint_date?: string;
+  public_notes?: { hidden?: boolean; source?: string; value?: string }[];
   publication_info?: RawPublicationInfo[];
   refereed?: boolean;
+  references?: RawReferenceItem[];
+  related_records?: { record?: RawRef; relation?: string }[];
   report_numbers?: RawValue[];
   /** Thesis supervisors: INSPIRE's search API lists them here, never in `authors`. */
   supervisors?: RawLiteratureAuthor[];
@@ -110,6 +135,7 @@ export interface RawLiteratureMetadata {
   thesis_info?: RawThesisInfo;
   titles?: { title?: string }[];
   urls?: RawUrl[];
+  withdrawn?: boolean;
 }
 
 export interface RawAuthorMetadata {
@@ -299,6 +325,7 @@ export interface LiteratureHit {
   publication?: string;
   recid: string;
   title: string;
+  withdrawn?: true;
 }
 
 export interface LiteratureSearchPage {
@@ -327,6 +354,7 @@ export interface PaperPublication {
   conferenceRecid?: string;
   freetext?: string;
   journal?: string;
+  material?: string;
   pages?: string;
   /** Literature recid of the proceedings volume or book the contribution appears in. */
   parentRecid?: string;
@@ -340,6 +368,20 @@ export interface PaperThesis {
   degreeType?: string;
   /** Granting institutions in record order, a name-only repeat of a linked one dropped. */
   institutions: { name: string; recid?: string }[];
+}
+
+export interface PaperReference {
+  arxivId?: string;
+  authors?: string[];
+  doi?: string;
+  isbn?: string;
+  label?: string;
+  publication?: string;
+  recid?: string;
+  reportNumbers?: string[];
+  text?: string;
+  title?: string;
+  url?: string;
 }
 
 /** One HEPData record linked to a paper, as INSPIRE's `data` collection describes it. */
@@ -394,23 +436,36 @@ export interface PaperDossier {
     fulltext?: boolean;
   }[];
   documentTypes: string[];
+  doiMaterials?: { doi: string; material: string }[];
   dois: string[];
   experiments: { name: string; recid?: string }[];
   hepdata: HepdataAvailability;
   inspireUrl: string;
   keywords: string[];
   licenses: { imposing?: string; material?: string; url: string }[];
+  /** Count of normalized references linked to an INSPIRE literature recid; present only when `max_references > 0`. */
+  linkedReferenceCount?: number;
   /** The recid asked for, when INSPIRE had merged it into this record and redirected it here. */
   mergedFrom?: string;
   /** Next position only when this page advances and more authors are available. */
   nextAuthorOffset?: number;
+  /** Next position only when this reference page advances and more references remain. */
+  nextReferenceOffset?: number;
+  notes: { source?: string; text: string }[];
   numberOfPages?: number;
   preprintDate?: string;
   publicationDate?: string;
   publications: PaperPublication[];
   recid: string;
   refereed?: boolean;
+  /** Count of normalized non-empty references; present only when `max_references > 0`. */
+  referenceCount?: number;
+  /** Zero-based starting position in the normalized reference list; present only when `max_references > 0`. */
+  referenceOffset?: number;
+  /** References in record order from `referenceOffset`; present only when `max_references > 0`. */
+  references?: PaperReference[];
   referencesQuery: string;
+  relatedRecords: { recid: string; relation?: string }[];
   reportNumbers: string[];
   resolvedAs: PaperIdKind;
   subjects: string[];
@@ -420,6 +475,7 @@ export interface PaperDossier {
   thesis?: PaperThesis;
   title: string;
   urls: { description?: string; url: string }[];
+  withdrawn?: true;
 }
 
 export interface PaperLookup {
@@ -616,4 +672,47 @@ export interface HepdataSearchPage {
   hasMore: boolean;
   records: HepdataRecord[];
   total: number;
+}
+
+// ─── Literature breakdown facets ────────────────────────────────────────────
+
+export interface RawFacetBucket {
+  doc_count?: number;
+  key?: string;
+}
+
+export interface RawEarliestDateBucket {
+  doc_count?: number;
+  key?: number;
+  key_as_string?: string;
+}
+
+export interface RawLiteratureBreakdownResponse {
+  aggregations: {
+    arxiv_categories?: { buckets?: RawFacetBucket[] };
+    collaboration?: { buckets?: RawFacetBucket[] };
+    doc_type?: { buckets?: RawFacetBucket[] };
+    earliest_date?: { buckets?: RawEarliestDateBucket[] };
+    subject?: { buckets?: RawFacetBucket[] };
+  };
+  hits: { total: { relation?: string; value: number } };
+}
+
+export interface BreakdownCount {
+  papers: number;
+  value: string;
+}
+
+export interface BreakdownYear {
+  papers: number;
+  year: number;
+}
+
+export interface LiteratureBreakdown {
+  arxivCategories: BreakdownCount[];
+  collaborations: BreakdownCount[];
+  documentTypes: BreakdownCount[];
+  subjects: BreakdownCount[];
+  totalPapers: number;
+  years: BreakdownYear[];
 }

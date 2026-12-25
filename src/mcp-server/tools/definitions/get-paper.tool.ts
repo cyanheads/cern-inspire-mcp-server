@@ -1,6 +1,6 @@
 /**
  * @fileoverview cern_inspire_get_paper — one INSPIRE-HEP paper's full record by
- * recid, arXiv ID, or DOI: contributors with affiliations and recorded roles,
+ * recid, arXiv ID, DOI, or texkey: contributors with affiliations and recorded roles,
  * thesis supervisors and degree details, public attached-document links,
  * abstract, publication with conference and parent-record links, identifiers,
  * citation counts, linked experiments, and whether HEPData holds its numerical
@@ -13,7 +13,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { blankAsUnset, hepdataRecordRoute, paperInput } from '@/mcp-server/tools/inputs.js';
 import { hepdataRecordNumber } from '@/services/inspire/identifiers.js';
-import { getInspireService } from '@/services/inspire/inspire-service.js';
+import { getInspireService, MAX_REFERENCES } from '@/services/inspire/inspire-service.js';
 import { atLineStart, errorText, identifier, inline, printUrl, quote } from '@/utils/render.js';
 
 /** The facts of one HEPData record, for the `hepdata` block and each of its `otherRecords`. */
@@ -72,6 +72,45 @@ const contributorFields = {
     ),
 };
 
+/** One normalized reference entry on the paper (present only when `max_references > 0`). */
+const paperReferenceFields = {
+  label: z
+    .string()
+    .optional()
+    .describe('Citation label as written in the paper (e.g. "1", "Agr10").'),
+  recid: z
+    .string()
+    .optional()
+    .describe('INSPIRE literature record ID when linked; pass as paper to cern_inspire_get_paper.'),
+  title: z
+    .string()
+    .optional()
+    .describe('Reference title as text, with publisher markup converted when present.'),
+  authors: z
+    .array(z.string().describe('Reference author name.'))
+    .optional()
+    .describe('Reference authors as recorded, when present.'),
+  publication: z
+    .string()
+    .optional()
+    .describe('Formatted journal citation or free-text publication info, when recorded.'),
+  doi: z.string().optional().describe('First recorded DOI for the reference, when present.'),
+  arxivId: z
+    .string()
+    .optional()
+    .describe('Recorded arXiv identifier for the reference, when present.'),
+  url: z.string().optional().describe('First recorded URL for the reference, when present.'),
+  isbn: z.string().optional().describe('Recorded ISBN for the reference, when present.'),
+  reportNumbers: z
+    .array(z.string().describe('Reference report number.'))
+    .optional()
+    .describe('Recorded report numbers for the reference, when present.'),
+  text: z
+    .string()
+    .optional()
+    .describe('Unstructured reference text fragments joined with spaces, when recorded.'),
+};
+
 /** The `get_paper` dossier — the tool's output and the literature resource's body. */
 export const paperDossierSchema = z.object({
   recid: z.string().describe('INSPIRE literature record ID.'),
@@ -82,8 +121,12 @@ export const paperDossierSchema = z.object({
       'The recid asked for, when INSPIRE had merged that record into this one and redirects it here; cite and query this record by recid.',
     ),
   resolvedAs: z
-    .enum(['recid', 'arxiv', 'doi'])
+    .enum(['recid', 'arxiv', 'doi', 'texkey'])
     .describe('Which identifier form the paper input was resolved from.'),
+  withdrawn: z
+    .boolean()
+    .optional()
+    .describe('True when INSPIRE marks the record withdrawn; omitted otherwise.'),
   title: z
     .string()
     .describe(
@@ -184,6 +227,12 @@ export const paperDossierSchema = z.object({
             .describe(
               'Literature recid of the proceedings volume or book the paper appears in, when linked; pass as paper to cern_inspire_get_paper.',
             ),
+          material: z
+            .string()
+            .optional()
+            .describe(
+              'INSPIRE material qualifier for this reference (e.g. publication, erratum, addendum, editorial note, additional material), when recorded.',
+            ),
         })
         .describe('One publication reference.'),
     )
@@ -225,6 +274,23 @@ export const paperDossierSchema = z.object({
     .array(z.string().describe('arXiv category.'))
     .describe('arXiv categories of the e-print.'),
   dois: z.array(z.string().describe('A DOI.')).describe('DOIs of the paper.'),
+  doiMaterials: z
+    .array(
+      z
+        .object({
+          doi: z.string().describe('DOI carrying the material qualifier.'),
+          material: z
+            .string()
+            .describe(
+              'Non-publication INSPIRE material qualifier (e.g. erratum, addendum, editorial note, additional material, data, preprint, software).',
+            ),
+        })
+        .describe('One non-publication DOI material qualifier.'),
+    )
+    .optional()
+    .describe(
+      'Non-publication material qualifiers recorded on DOIs, deduplicated by (doi, material) in first-seen order; absent when every DOI is untagged or tagged publication.',
+    ),
   reportNumbers: z.array(z.string().describe('A report number.')).describe('Report numbers.'),
   keywords: z.array(z.string().describe('A keyword.')).describe('Keywords, de-duplicated.'),
   subjects: z
@@ -251,6 +317,40 @@ export const paperDossierSchema = z.object({
   texkeys: z
     .array(z.string().describe('A texkey.'))
     .describe('INSPIRE texkeys (BibTeX citation keys), current first.'),
+  notes: z
+    .array(
+      z
+        .object({
+          text: z.string().describe('INSPIRE public note text.'),
+          source: z
+            .string()
+            .optional()
+            .describe('Who supplied the public note (e.g. arXiv), when recorded.'),
+        })
+        .describe('One INSPIRE public note.'),
+    )
+    .describe('Public notes recorded by INSPIRE on this record; empty when none.'),
+  relatedRecords: z
+    .array(
+      z
+        .object({
+          recid: z
+            .string()
+            .describe(
+              'INSPIRE literature record ID of the related record; pass as paper to cern_inspire_get_paper.',
+            ),
+          relation: z
+            .string()
+            .optional()
+            .describe(
+              'Relationship to the linked literature record (e.g. successor, predecessor, parent, commented), when recorded.',
+            ),
+        })
+        .describe('One linked literature record.'),
+    )
+    .describe(
+      'Related INSPIRE literature records (such as successor or predecessor versions); empty when none.',
+    ),
   documents: z
     .array(
       z
@@ -302,7 +402,45 @@ export const paperDossierSchema = z.object({
   referencesQuery: z
     .string()
     .describe(
-      "Literature query for this paper's references; pass to cern_inspire_search_literature.",
+      "Literature query for this paper's INSPIRE-linked references only (omits unlinked books, software, reports, and unmatched citations); pass to cern_inspire_search_literature, or set max_references on cern_inspire_get_paper to read the full reference list.",
+    ),
+  referenceCount: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      'Count of normalized non-empty references in the record; present only when max_references is positive.',
+    ),
+  linkedReferenceCount: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      'Count of normalized references linked to an INSPIRE literature recid; present only when max_references is positive.',
+    ),
+  referenceOffset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      'Zero-based starting position in the normalized reference list; present only when max_references is positive.',
+    ),
+  nextReferenceOffset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe(
+      'Pass as reference_offset to read the next reference page; absent when no references remain or max_references is zero.',
+    ),
+  references: z
+    .array(z.object(paperReferenceFields).describe('One normalized reference entry.'))
+    .optional()
+    .describe(
+      'References in record order from referenceOffset, capped at the effective max_references budget; present only when max_references is positive.',
     ),
   hepdata: z
     .object({
@@ -337,6 +475,7 @@ function renderPublication(p: PaperDossierOutput['publications'][number]): strin
   ].filter(Boolean);
   if (p.freetext) parts.push(`${parts.length > 0 ? '— ' : ''}${inline(p.freetext)}`);
   const links = [
+    p.material && `material: ${inline(p.material)}`,
     p.cnum && `CNUM ${identifier(p.cnum)}`,
     p.conferenceRecid && `conference recid ${p.conferenceRecid}`,
     p.parentRecid && `parent recid ${p.parentRecid}`,
@@ -379,6 +518,25 @@ function renderAuthor(a: PaperDossierOutput['authors'][number]): string {
           .join('; ')}`
       : '';
   return `- **${inline(a.name)}**${a.roles === undefined ? '' : ` — roles: ${a.roles.map(inline).join(', ') || 'not recorded'}`}${ids.length > 0 ? ` (${ids.join(' · ')})` : ''}${affiliations}`;
+}
+
+function renderReference(ref: NonNullable<PaperDossierOutput['references']>[number]): string {
+  const parts = [
+    ref.label !== undefined && `[${inline(ref.label)}]`,
+    ref.authors && ref.authors.length > 0 && ref.authors.map(inline).join('; '),
+    ref.title && inline(ref.title),
+    ref.publication && inline(ref.publication),
+    ref.text && inline(ref.text),
+    ref.recid && `recid ${ref.recid}`,
+    ref.arxivId && `arXiv:${identifier(ref.arxivId)}`,
+    ref.doi && `DOI ${identifier(ref.doi)}`,
+    ref.isbn && `ISBN ${identifier(ref.isbn)}`,
+    ref.reportNumbers &&
+      ref.reportNumbers.length > 0 &&
+      `report ${ref.reportNumbers.map(identifier).join(', ')}`,
+    ref.url && printUrl(ref.url),
+  ].filter(Boolean);
+  return `- ${atLineStart(parts.join(' · '))}`;
 }
 
 type HepdataRecordOutput = NonNullable<PaperDossierOutput['hepdata']['otherRecords']>[number];
@@ -451,7 +609,13 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
     ? `${paper.resolvedAs} ${identifier(paper.mergedFrom)}, which INSPIRE merged into this record`
     : paper.resolvedAs;
   lines.push(
-    `**recid:** ${paper.recid} (resolved from ${resolvedFrom}) · **INSPIRE:** ${printUrl(paper.inspireUrl)}`,
+    [
+      `**recid:** ${paper.recid} (resolved from ${resolvedFrom})`,
+      paper.withdrawn && '**Status:** withdrawn',
+      `**INSPIRE:** ${printUrl(paper.inspireUrl)}`,
+    ]
+      .filter(Boolean)
+      .join(' · '),
   );
   const dates = [
     paper.date && `**Date:** ${inline(paper.date)}`,
@@ -487,6 +651,11 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
       `**Report numbers:** ${paper.reportNumbers.map(identifier).join(', ')}`,
   ].filter(Boolean);
   if (ids.length > 0) lines.push(ids.join(' · '));
+  if (paper.doiMaterials && paper.doiMaterials.length > 0) {
+    lines.push(
+      `**DOI materials:** ${paper.doiMaterials.map((d) => `${identifier(d.doi)} (${inline(d.material)})`).join(', ')}`,
+    );
+  }
   if (paper.subjects.length > 0)
     lines.push(`**Subjects:** ${paper.subjects.map(inline).join(', ')}`);
   if (paper.collaborations.length > 0) {
@@ -511,6 +680,26 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
       '',
       `### Abstract${paper.abstractSource ? ` (source: ${inline(paper.abstractSource)})` : ''}`,
       quote(paper.abstract),
+    );
+  }
+  if (paper.notes.length > 0) {
+    lines.push(
+      '',
+      '### Public notes',
+      ...paper.notes.map(
+        (n) =>
+          `- ${atLineStart(inline(n.text))}${n.source ? ` (source: ${inline(n.source)})` : ''}`,
+      ),
+    );
+  }
+  if (paper.relatedRecords.length > 0) {
+    lines.push(
+      '',
+      '### Related records',
+      ...paper.relatedRecords.map(
+        (r) =>
+          `- ${atLineStart(r.relation ? `${inline(r.relation)}: recid ${r.recid}` : `recid ${r.recid}`)}`,
+      ),
     );
   }
 
@@ -576,10 +765,28 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
   }
 
   lines.push('', ...renderHepdata(paper.hepdata));
+  if (paper.references !== undefined) {
+    const refCount = paper.referenceCount ?? paper.references.length;
+    const linkedCount = paper.linkedReferenceCount ?? 0;
+    const refOffset = paper.referenceOffset ?? 0;
+    lines.push(
+      '',
+      `### References (${paper.references.length} shown of ${refCount}; ${linkedCount} linked)`,
+      `**Reference offset:** ${refOffset}${
+        paper.references.length > 0
+          ? ` · **Positions:** ${refOffset + 1}–${refOffset + paper.references.length}`
+          : ''
+      }`,
+      ...(paper.nextReferenceOffset === undefined
+        ? []
+        : [`**Next reference offset:** ${paper.nextReferenceOffset}`]),
+      ...paper.references.map(renderReference),
+    );
+  }
   lines.push(
     '',
     '### Follow-up queries',
-    `**Citing papers:** \`${paper.citingQuery}\` · **References:** \`${paper.referencesQuery}\` (pass to cern_inspire_search_literature)`,
+    `**Citing papers:** \`${paper.citingQuery}\` · **References (linked only):** \`${paper.referencesQuery}\` (pass to cern_inspire_search_literature)`,
   );
   return lines.join('\n');
 }
@@ -587,7 +794,7 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
 export const getPaperTool = tool('cern_inspire_get_paper', {
   title: 'Get INSPIRE paper',
   description:
-    "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, or DOI: contributors and thesis supervisors with affiliations (names and institution recids when linked) and recorded roles, thesis degree details, public attached-document links and identifiers, abstract, publication references with conference and proceedings links, arXiv and DOI identifiers, keywords, subjects, citation counts, linked experiments, texkeys, and whether HEPData holds its numerical tables (record DOI, latest version, table count, hepdata.net link). Also returns ready-made literature queries for the papers citing it and for its references. Large collaboration papers can list thousands of authors; max_authors sets the page budget while authorCount gives the full number.",
+    "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, DOI, or texkey: withdrawn status, INSPIRE public notes, related literature records, contributors and thesis supervisors with affiliations (names and institution recids when linked) and recorded roles, thesis degree details, public attached-document links and identifiers, abstract, publication references with material qualifiers and conference/proceedings links, arXiv and DOI identifiers with non-publication DOI material qualifiers, keywords, subjects, citation counts, linked experiments, texkeys, optional ordered reference list (linked and unlinked citations via max_references and reference_offset), and whether HEPData holds its numerical tables (record DOI, latest version, table count, hepdata.net link). Also returns ready-made literature queries for the papers citing it and for its INSPIRE-linked references only. Large collaboration papers can list thousands of authors; max_authors sets the page budget while authorCount gives the full number.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     paper: paperInput,
@@ -596,6 +803,12 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
     ),
     author_offset: blankAsUnset(z.number().int().min(0).default(0)).describe(
       'Zero-based starting position in the normalized contributor list (default 0). Use nextAuthorOffset from the previous page.',
+    ),
+    max_references: blankAsUnset(z.number().int().min(0).default(0)).describe(
+      `Most references to list (nonnegative integer, default 0; above ${MAX_REFERENCES} uses ${MAX_REFERENCES}). Zero omits the reference list and requests no reference fields from INSPIRE; request a positive budget to read the paper's full reference list including unlinked entries.`,
+    ),
+    reference_offset: blankAsUnset(z.number().int().min(0).default(0)).describe(
+      'Zero-based starting position in the normalized reference list (default 0). Use nextReferenceOffset from the previous page; requires a positive max_references.',
     ),
   }),
   output: paperDossierSchema,
@@ -611,14 +824,14 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
       .string()
       .optional()
       .describe(
-        'Guidance when the recid asked for was merged into this record, the contributor page has more entries or is past the end, HEPData availability could not be checked, or the paper has more than one HEPData record.',
+        'Guidance when the recid asked for was merged into this record, the contributor or reference page was clamped, has more entries, or is past the end, reference_offset was set with max_references 0, HEPData availability could not be checked, or the paper has more than one HEPData record.',
       ),
   },
   errors: [
     {
       reason: 'paper_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The recid, arXiv ID, or DOI matches no INSPIRE literature record.',
+      when: 'The recid, arXiv ID, DOI, or texkey matches no published INSPIRE literature record.',
       recovery:
         'Find the record with cern_inspire_search_literature using title words, an author, or the arXiv number, then call cern_inspire_get_paper with its recid.',
       severity: 'notice',
@@ -646,20 +859,35 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The INSPIRE body exceeded the byte ceiling, was HTML where JSON was expected, or was invalid JSON.',
       recovery:
-        'Retry this call in a few seconds; if it fails again, read the paper\'s summary record with cern_inspire_search_literature (query "recid:N", "arxiv:ID", or "doi:DOI").',
+        'Retry this call in a few seconds; if it fails again, read the paper\'s summary record with cern_inspire_search_literature (query "recid:N", "arxiv:ID", "doi:DOI", or "texkey KEY").',
       thrownBy: 'service',
     },
   ],
 
   async handler(input, ctx) {
     const cap = input.max_authors;
+    const maxReferences = Math.min(input.max_references, MAX_REFERENCES);
     ctx.enrich({ truncated: false, shown: 0, cap });
 
     const inspire = getInspireService();
     const lookup = await inspire.getPaper(input.paper, cap, inspire.beginCall(ctx), {
       authorOffset: input.author_offset,
+      maxReferences,
+      referenceOffset: input.reference_offset,
     });
-    if (!lookup) {
+    if (lookup.kind === 'unpublished') {
+      const merged = lookup.mergedFrom ? ` (merged from recid ${lookup.mergedFrom})` : '';
+      throw ctx.fail(
+        'paper_not_found',
+        `INSPIRE holds a literature record that it does not publish for recid ${lookup.recid}${merged}.`,
+        {
+          paper: input.paper,
+          recid: lookup.recid,
+          ...(lookup.mergedFrom ? { mergedFrom: lookup.mergedFrom } : {}),
+        },
+      );
+    }
+    if (lookup.kind === 'missing') {
       const record = hepdataRecordNumber(input.paper);
       if (record) {
         throw ctx.fail(
@@ -698,6 +926,26 @@ export const getPaperTool = tool('cern_inspire_get_paper', {
       notices.push(
         `Contributor list exhausted at author_offset ${input.author_offset}; ${authorsInRecord} contributors are available in this record.`,
       );
+    }
+    if (input.max_references > maxReferences) {
+      notices.push(`max_references ${input.max_references} reduced to ${maxReferences}.`);
+    }
+    if (maxReferences === 0 && input.reference_offset > 0) {
+      notices.push(
+        `No references listed at reference_offset ${input.reference_offset}; request a positive max_references budget to read the paper's references.`,
+      );
+    } else if (paper.references !== undefined) {
+      const refCount = paper.referenceCount ?? 0;
+      const refShown = paper.references.length;
+      if (paper.nextReferenceOffset !== undefined) {
+        notices.push(
+          `Showing references ${input.reference_offset + 1}–${input.reference_offset + refShown} of ${refCount}; call cern_inspire_get_paper with paper "${paper.recid}", reference_offset ${paper.nextReferenceOffset} and max_references ${maxReferences} to continue${maxReferences < MAX_REFERENCES ? ` (or raise max_references up to ${MAX_REFERENCES})` : ''}.`,
+        );
+      } else if (input.reference_offset > 0 && refShown === 0) {
+        notices.push(
+          `Reference list exhausted at reference_offset ${input.reference_offset}; ${refCount} references are available in this record.`,
+        );
+      }
     }
     if (paper.hepdata.status === 'lookup_failed') {
       notices.push(

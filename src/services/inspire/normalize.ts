@@ -12,6 +12,8 @@ import { containsMarkup, markupToText } from './markup-to-text.js';
 import type {
   AuthorPosition,
   AuthorProfile,
+  BreakdownCount,
+  BreakdownYear,
   CitationBucket,
   CitationEntry,
   CitationExportFormat,
@@ -22,11 +24,13 @@ import type {
   HepdataAvailability,
   HepdataRecord,
   InstitutionRecord,
+  LiteratureBreakdown,
   LiteratureHit,
   PaperAuthor,
   PaperDossier,
   PaperLookup,
   PaperPublication,
+  PaperReference,
   PaperThesis,
   RawAuthorMetadata,
   RawCitationBucketSet,
@@ -35,13 +39,17 @@ import type {
   RawDataDoi,
   RawDataMetadata,
   RawExperimentMetadata,
+  RawFacetBucket,
   RawHit,
   RawId,
   RawInstitutionMetadata,
   RawLiteratureAuthor,
+  RawLiteratureBreakdownResponse,
+  RawLiteratureDoi,
   RawLiteratureMetadata,
   RawPublicationInfo,
   RawRef,
+  RawReferenceItem,
   RawSearchEnvelope,
   RawThesisInfo,
   RawUrl,
@@ -53,11 +61,23 @@ const INSPIRE_WEB = 'https://inspirehep.net';
 const HEPDATA_WEB = 'https://www.hepdata.net';
 const SNIPPET_CHARS = 300;
 const INSTITUTION_REF = /^https:\/\/inspirehep\.net\/(?:api\/)?institutions\/(\d{1,10})\/?$/;
+const LITERATURE_REF = /^https:\/\/inspirehep\.net\/(?:api\/)?literature\/(\d{1,10})\/?$/;
+
+const CORRECTION_MATERIALS = new Set([
+  'erratum',
+  'addendum',
+  'editorial note',
+  'additional material',
+]);
+const FALLBACK_MATERIALS = new Set(['erratum', 'addendum', 'editorial note']);
 
 // ─── Primitive readers ──────────────────────────────────────────────────────
 
 const str = (value: unknown): string | undefined =>
   typeof value === 'string' && value.trim() !== '' ? value : undefined;
+
+const trimmed = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
 
 const num = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
@@ -72,6 +92,12 @@ const opt = <K extends string, V>(key: K, value: V | undefined) =>
 const strings = (list: readonly unknown[] | undefined): string[] =>
   (list ?? []).flatMap((item) => {
     const value = str(item);
+    return value === undefined ? [] : [value];
+  });
+
+const trimmedStrings = (list: readonly unknown[] | undefined): string[] =>
+  (list ?? []).flatMap((item) => {
+    const value = trimmed(item);
     return value === undefined ? [] : [value];
   });
 
@@ -242,15 +268,94 @@ function hepdataRecordUrl(
 
 // ─── Literature ─────────────────────────────────────────────────────────────
 
+const isPrimaryMaterial = (material: string | undefined): boolean =>
+  material === undefined || material.toLowerCase() === 'publication';
+
+const isNonCorrectionMaterial = (material: string | undefined): boolean =>
+  material === undefined || !CORRECTION_MATERIALS.has(material.toLowerCase());
+
+const isFallbackMaterial = (material: string | undefined): boolean =>
+  material !== undefined && FALLBACK_MATERIALS.has(material.toLowerCase());
+
+interface RenderablePublication {
+  material?: string;
+  rendered: string;
+}
+
+function renderablePublications(
+  list: readonly RawPublicationInfo[] | undefined,
+): RenderablePublication[] {
+  return (list ?? []).flatMap((info) => {
+    const rendered = renderPublication(info);
+    return rendered === undefined ? [] : [{ rendered, ...opt('material', trimmed(info.material)) }];
+  });
+}
+
+/**
+ * Primary publication for search rows over renderable `publication_info` entries:
+ * first untagged or `'publication'`, else first outside `CORRECTION_MATERIALS`,
+ * else first in `FALLBACK_MATERIALS`; never `'additional material'`.
+ */
+function pickSearchPublication(entries: readonly RenderablePublication[]): string | undefined {
+  return (
+    entries.find((e) => isPrimaryMaterial(e.material)) ??
+    entries.find((e) => isNonCorrectionMaterial(e.material)) ??
+    entries.find((e) => isFallbackMaterial(e.material))
+  )?.rendered;
+}
+
+/**
+ * Primary DOI for search rows: same first two tiers as `pickSearchPublication`;
+ * when every DOI is in `CORRECTION_MATERIALS`, omit it if any renderable
+ * `publication_info` entry is outside `CORRECTION_MATERIALS`, else pick the
+ * first in `FALLBACK_MATERIALS`; never `'additional material'`.
+ */
+function pickSearchDoi(
+  dois: readonly RawLiteratureDoi[] | undefined,
+  publications: readonly RenderablePublication[],
+): string | undefined {
+  const entries = (dois ?? []).flatMap((entry) => {
+    const value = str(entry.value);
+    return value === undefined ? [] : [{ value, ...opt('material', trimmed(entry.material)) }];
+  });
+  const preferred =
+    entries.find((e) => isPrimaryMaterial(e.material)) ??
+    entries.find((e) => isNonCorrectionMaterial(e.material));
+  if (preferred !== undefined) return preferred.value;
+  if (publications.some((p) => isNonCorrectionMaterial(p.material))) return;
+  return entries.find((e) => isFallbackMaterial(e.material))?.value;
+}
+
+function toDoiMaterials(
+  dois: readonly RawLiteratureDoi[] | undefined,
+): { doi: string; material: string }[] | undefined {
+  const seen = new Set<string>();
+  const result: { doi: string; material: string }[] = [];
+  for (const entry of dois ?? []) {
+    const doi = str(entry.value);
+    const material = trimmed(entry.material);
+    if (doi === undefined || material === undefined || material.toLowerCase() === 'publication') {
+      continue;
+    }
+    const key = `${doi}\0${material}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({ doi, material });
+  }
+  return result.length > 0 ? result : undefined;
+}
+
 export function toLiteratureHit(hit: RawHit<RawLiteratureMetadata>): LiteratureHit {
   const m = hit.metadata ?? {};
   const firstAuthorName = str(m.first_author?.full_name);
   const arxiv = m.arxiv_eprints?.find((e) => str(e.value));
   const abstract = pickAbstract(m.abstracts);
   const cut = abstract ? snippet(abstract.value) : undefined;
+  const pubs = renderablePublications(m.publication_info);
   return {
     recid: recidOf(m.control_number, hit.id),
     title: titlesOf(m.titles)[0] ?? '',
+    ...(m.withdrawn === true ? { withdrawn: true as const } : {}),
     ...(firstAuthorName
       ? {
           firstAuthor: {
@@ -267,8 +372,8 @@ export function toLiteratureHit(hit: RawHit<RawLiteratureMetadata>): LiteratureH
     ...opt('citationCountWithoutSelf', num(m.citation_count_without_self_citations)),
     ...opt('arxivId', str(arxiv?.value)),
     arxivCategories: strings(arxiv?.categories),
-    ...opt('doi', values(m.dois)[0]),
-    ...opt('publication', (m.publication_info ?? []).map(renderPublication).find(Boolean)),
+    ...opt('doi', pickSearchDoi(m.dois, pubs)),
+    ...opt('publication', pickSearchPublication(pubs)),
     ...(cut ? { abstractSnippet: cut.text, abstractTruncated: cut.truncated } : {}),
   };
 }
@@ -306,7 +411,8 @@ function toPublication(info: RawPublicationInfo): PaperPublication[] {
     ...opt('conferenceRecid', recidFromRef(info.conference_record)),
     ...opt('parentRecid', recidFromRef(info.parent_record)),
   };
-  return Object.keys(publication).length === 0 ? [] : [publication];
+  if (Object.keys(publication).length === 0) return [];
+  return [{ ...publication, ...opt('material', trimmed(info.material)) }];
 }
 
 /**
@@ -335,8 +441,64 @@ function toThesis(info: RawThesisInfo | undefined): PaperThesis | undefined {
 }
 
 /**
+ * One reference entry from `references[]`. Only INSPIRE literature `$ref` links
+ * produce `recid`, `title` runs through `markupToText`, and `publication_info`
+ * is a single object rendered with `renderPublication`. Entries with no
+ * substantive field beyond `label` (such as empty or label-only splitter
+ * artifacts) are dropped.
+ */
+function toPaperReference(item: RawReferenceItem): PaperReference[] {
+  const raw = item.reference;
+  const ref = trimmed(item.record?.$ref);
+  const recid = ref === undefined ? undefined : LITERATURE_REF.exec(ref)?.[1];
+  const authors = trimmedStrings(raw?.authors?.map((a) => a.full_name));
+  const reportNumbers = trimmedStrings(raw?.report_numbers);
+  const misc = trimmedStrings(raw?.misc);
+  const substantive: PaperReference = {
+    ...opt('recid', recid),
+    ...opt('title', textOf(raw?.title?.title)),
+    ...opt('authors', authors.length > 0 ? authors : undefined),
+    ...opt(
+      'publication',
+      raw?.publication_info ? renderPublication(raw.publication_info) : undefined,
+    ),
+    ...opt('doi', trimmedStrings(raw?.dois)[0]),
+    ...opt('arxivId', trimmed(raw?.arxiv_eprint)),
+    ...opt('url', trimmedStrings(raw?.urls?.map((u) => u.value))[0]),
+    ...opt('isbn', trimmed(raw?.isbn)),
+    ...opt('reportNumbers', reportNumbers.length > 0 ? reportNumbers : undefined),
+    ...opt('text', misc.length > 0 ? misc.join(' ') : undefined),
+  };
+  if (Object.keys(substantive).length === 0) return [];
+  return [{ ...opt('label', trimmed(raw?.label)), ...substantive }];
+}
+
+function toReferencePage(
+  rawReferences: readonly RawReferenceItem[] | undefined,
+  maxReferences: number,
+  referenceOffset: number,
+) {
+  const allReferences = (rawReferences ?? []).flatMap(toPaperReference);
+  const referenceCount = allReferences.length;
+  const linkedReferenceCount = allReferences.filter((r) => r.recid !== undefined).length;
+  const references = allReferences.slice(referenceOffset, referenceOffset + maxReferences);
+  const nextReferenceOffset = referenceOffset + references.length;
+  return {
+    referenceCount,
+    linkedReferenceCount,
+    referenceOffset,
+    ...(references.length > 0 && nextReferenceOffset < referenceCount
+      ? { nextReferenceOffset }
+      : {}),
+    references,
+  };
+}
+
+/**
  * The `get_paper` dossier, its normalized author list paged from `authorOffset`
- * with at most `maxAuthors` entries; `resolution`
+ * with at most `maxAuthors` entries, and (only when `maxReferences > 0`) its
+ * normalized reference list paged from `referenceOffset` with at most
+ * `maxReferences` entries; `resolution`
  * names the identifier form the paper input took and, after a merged recid's
  * redirect, the recid asked for. Thesis supervisors are listed whole, outside
  * the author paging: INSPIRE's search API keeps them out of `authors`.
@@ -348,6 +510,8 @@ export function toPaperLookup(
   hepdata: HepdataAvailability,
   maxAuthors: number,
   authorOffset = 0,
+  maxReferences = 0,
+  referenceOffset = 0,
 ): PaperLookup {
   const recid = recidOf(m.control_number, hitId);
   const [title = '', ...otherTitles] = titlesOf(m.titles);
@@ -357,12 +521,15 @@ export function toPaperLookup(
   const page = authors.slice(authorOffset, authorOffset + maxAuthors);
   const nextOffset = authorOffset + page.length;
   const supervisors = (m.supervisors ?? []).flatMap(toPaperAuthor);
+  const referenceFields =
+    maxReferences > 0 ? toReferencePage(m.references, maxReferences, referenceOffset) : {};
   return {
     authorsInRecord: authors.length,
     paper: {
       recid,
       ...opt('mergedFrom', resolution.mergedFrom),
       resolvedAs: resolution.resolvedAs,
+      ...(m.withdrawn === true ? { withdrawn: true as const } : {}),
       title,
       alternateTitles: unique(otherTitles.filter((t) => t !== title)),
       ...(abstract ? { abstract: abstract.value, ...opt('abstractSource', abstract.source) } : {}),
@@ -371,6 +538,7 @@ export function toPaperLookup(
       ...(page.length > 0 && nextOffset < authors.length ? { nextAuthorOffset: nextOffset } : {}),
       authors: page,
       ...opt('supervisors', supervisors.length > 0 ? supervisors : undefined),
+      ...referenceFields,
       documents: (m.documents ?? []).flatMap((document) => {
         const url = str(document.url);
         return document.hidden === true || url === undefined
@@ -398,6 +566,7 @@ export function toPaperLookup(
       ...opt('arxivId', str(arxiv?.value)),
       arxivCategories: strings(arxiv?.categories),
       dois: unique(values(m.dois)),
+      ...opt('doiMaterials', toDoiMaterials(m.dois)),
       reportNumbers: values(m.report_numbers),
       keywords: unique(values(m.keywords)),
       subjects: strings((m.inspire_categories ?? []).map((c) => c.term)),
@@ -409,6 +578,19 @@ export function toPaperLookup(
       citationCount: num(m.citation_count) ?? 0,
       ...opt('citationCountWithoutSelf', num(m.citation_count_without_self_citations)),
       texkeys: strings(m.texkeys),
+      notes: (m.public_notes ?? []).flatMap((note) => {
+        const text = str(note.value);
+        return note.hidden === true || text === undefined
+          ? []
+          : [{ text, ...opt('source', str(note.source)) }];
+      }),
+      relatedRecords: (m.related_records ?? []).flatMap((related) => {
+        const ref = str(related.record?.$ref);
+        const relatedRecid = ref === undefined ? undefined : LITERATURE_REF.exec(ref)?.[1];
+        return relatedRecid === undefined
+          ? []
+          : [{ recid: relatedRecid, ...opt('relation', str(related.relation)) }];
+      }),
       urls: urls(m.urls),
       licenses: (m.license ?? []).flatMap((l) => {
         const url = str(l.url);
@@ -711,5 +893,43 @@ export function toHepdataRecord(hit: RawHit<RawDataMetadata>): HepdataRecord {
     ...opt('hepdataUrl', hepdataRecordUrl(facts.hepdataRecid, paperRecids[0])),
     ...opt('created', str(m.creation_date)),
     ...opt('citationCount', num(m.citation_count)),
+  };
+}
+
+// ─── Literature breakdown facets ────────────────────────────────────────────
+
+function toBreakdownCounts(buckets: readonly RawFacetBucket[] | undefined): BreakdownCount[] {
+  return (buckets ?? []).flatMap((bucket) => {
+    const value = str(bucket.key);
+    const papers = num(bucket.doc_count);
+    return value === undefined || papers === undefined ? [] : [{ value, papers }];
+  });
+}
+
+/**
+ * Literature breakdown facets from `/literature/facets` (no `facet_name`).
+ * Preserves INSPIRE's descending order on the four string facets, parses years
+ * from `earliest_date` `key_as_string` (`/^\d{4}$/`, never `key` epoch-ms) in
+ * ascending order, and drops `author`, `author_count`, and `rpp`.
+ */
+export function toLiteratureBreakdown(body: RawLiteratureBreakdownResponse): LiteratureBreakdown {
+  const agg = body.aggregations;
+  const years: BreakdownYear[] = (agg.earliest_date?.buckets ?? [])
+    .flatMap((bucket) => {
+      const yearText = str(bucket.key_as_string);
+      const papers = num(bucket.doc_count);
+      return yearText !== undefined && /^\d{4}$/.test(yearText) && papers !== undefined
+        ? [{ year: Number(yearText), papers }]
+        : [];
+    })
+    .sort((a, b) => a.year - b.year);
+
+  return {
+    totalPapers: num(body.hits.total.value) ?? 0,
+    documentTypes: toBreakdownCounts(agg.doc_type?.buckets),
+    subjects: toBreakdownCounts(agg.subject?.buckets),
+    years,
+    collaborations: toBreakdownCounts(agg.collaboration?.buckets),
+    arxivCategories: toBreakdownCounts(agg.arxiv_categories?.buckets),
   };
 }

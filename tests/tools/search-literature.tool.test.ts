@@ -21,15 +21,26 @@ import { searchLiteratureTool } from '@/mcp-server/tools/definitions/search-lite
 import { describeFailureClasses } from '../fixtures/failure-suite.js';
 import { MARKUP_AS_TEXT, MARKUP_FREE, PUBLISHER_MARKUP } from '../fixtures/inspire-markup.js';
 import {
+  CAPTURED_BREAKDOWN,
+  capturedResponse,
   emptyBody,
   htmlResponse,
   jsonResponse,
+  literatureBreakdownBody,
   literatureMetadata,
   literaturePage,
+  MATERIAL_PAPERS,
   sparseLiteratureMetadata,
+  WITHDRAWN_PAPERS,
 } from '../fixtures/inspire-upstream.js';
 import { routeIndexedRecids } from '../fixtures/recid-presence.js';
-import { type ServiceHarness, startHarness, stopHarness } from '../fixtures/service-harness.js';
+import {
+  hangingFetch,
+  type ServiceHarness,
+  settleWithFakeTimers,
+  startHarness,
+  stopHarness,
+} from '../fixtures/service-harness.js';
 import {
   bodyText,
   errorEnvelope,
@@ -613,7 +624,7 @@ describe('zero-hit notice', () => {
   const BARE =
     'Bare words search all fields; use "t WORDS" for titles or "a NAME" for authors — see cern_inspire_list_reference topic search_syntax.';
   const BAI =
-    'Author BAIs are exact and case-sensitive, and usually spell out the first name (Jane.Doe.1, not J.Doe.1); resolve the person with cern_inspire_search_authors.';
+    'Author BAIs are exact and usually spell out the first name (Jane.Doe.1, not J.Doe.1); resolve the person with cern_inspire_search_authors.';
 
   it('always names the query', async () => {
     expect(await notice({ query: 't zzzz' })).toBe('No INSPIRE literature matched "t zzzz".');
@@ -738,6 +749,10 @@ describe('zero-hit notice', () => {
     ['au Doe', false],
     ['cn atlas', false],
     ['date > 2015', false],
+    ['da > 2026-12-20', false],
+    ['texkey ATLAS:2012yve', false],
+    ['primarch hep-th', false],
+    ['fulltext "firewall paradox"', false],
     ['topcite 500+', false],
     ['eprint 1207.7214', false],
     ['higgs and t boson', false],
@@ -1014,6 +1029,49 @@ describe('papers and format() parity', () => {
 
     expect(result.content.every((block) => block.type === 'text')).toBe(true);
   });
+
+  it('surfaces withdrawn on the recid line without saying retracted and selects non-correction doi/publication', async () => {
+    routeIndexedRecids(h, 1887326, 1886270, 303390);
+    routePage(
+      literaturePage([
+        WITHDRAWN_PAPERS.frb1887326,
+        MATERIAL_PAPERS.aluminum1886270,
+        MATERIAL_PAPERS.pdg303390,
+      ]),
+    );
+
+    const result = await run({ query: 'recid:1887326 or recid:1886270 or recid:303390' });
+
+    const out = structured<Output>(result);
+    expect(out).toEqual(expect.schemaMatching(searchLiteratureTool.output));
+    expect(out.papers[0]).toMatchObject({
+      recid: '1887326',
+      withdrawn: true,
+      doi: '10.1038/s41586-022-04841-8',
+      publication: 'Nature 656 (2026) 260',
+    });
+    expect(out.papers[1]).toMatchObject({
+      recid: '1886270',
+      doi: '10.1140/epja/s10050-021-00513-9',
+      publication: 'Eur.Phys.J.A 57 (2021) 232',
+    });
+    expect('withdrawn' in (out.papers[1] ?? {})).toBe(false);
+    expect(out.papers[2]).toMatchObject({
+      recid: '303390',
+      publication: 'Phys.Lett.B 239 (1990) 1-515',
+    });
+    expect('doi' in (out.papers[2] ?? {})).toBe(false);
+    const text = bodyText(result);
+    for (const leaf of leaves(out.papers)) expect(text).toContain(String(leaf));
+    const recidLines = text.split('\n').filter((line) => line.startsWith('**recid:**'));
+    expect(recidLines[0]).toContain('**recid:** 1887326 · **Status:** withdrawn');
+    expect(recidLines[0]?.toLowerCase()).not.toContain('retracted');
+    expect(recidLines[1]).not.toContain('withdrawn');
+    expect(text).toContain(
+      '**DOI:** 10.1140/epja/s10050-021-00513-9 · **Publication:** Eur.Phys.J.A 57 (2021) 232',
+    );
+    expect(text).not.toContain('10.1016/0370-2693(91)91762-K');
+  });
 });
 
 describe('publisher markup in titles and abstracts', () => {
@@ -1229,6 +1287,307 @@ describe('result paging bookkeeping', () => {
     const out = structured<Output>(await run({ query: 't x', page: 2, size: 4 }));
 
     expect(out).toMatchObject({ page: 2, size: 4, hasMore: true, shown: 4, cap: 4 });
+  });
+
+  it('uses de > 2015 in the query input description', () => {
+    const queryDesc = searchLiteratureTool.input.shape.query.description ?? '';
+    expect(queryDesc).toContain('"de > 2015"');
+    expect(queryDesc).not.toContain('"date > 2015"');
+  });
+});
+
+describe('include_breakdown', () => {
+  it('defaults to false and sends zero /literature/facets requests when omitted, false, or blank', async () => {
+    routePage(pageOf(2, { total: 2 }));
+
+    for (const include_breakdown of [undefined, false, ''] as unknown[]) {
+      const result = await run({
+        query: 'affid:903138',
+        include_breakdown,
+      } as Input);
+      const out = structured<Output>(result);
+      expect(out.breakdown).toBeUndefined();
+      expect(bodyText(result)).not.toContain('### Breakdown');
+    }
+
+    expect(h.requests.filter((r) => r.path === '/api/literature/facets')).toHaveLength(0);
+  });
+
+  it('fetches /literature/facets in parallel when include_breakdown is true and renders every field on both surfaces', async () => {
+    h.route('/literature', (request) => {
+      const p = new URL(request.url).searchParams;
+      if (p.get('fields') === 'control_number') {
+        return jsonResponse(literaturePage([{ control_number: 1001 }], { total: 161 }));
+      }
+      return jsonResponse(pageOf(1, { total: 161, next: true }));
+    });
+    h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.affid903138_2026));
+
+    const result = await run({
+      query: 'affid:903138',
+      year_from: 2026,
+      year_to: 2026,
+      size: 1,
+      include_breakdown: true,
+    });
+
+    const facetRequests = h.requests.filter((r) => r.path === '/api/literature/facets');
+    expect(facetRequests).toHaveLength(1);
+    expect([...(facetRequests[0]?.names ?? [])].sort()).toEqual(['earliest_date', 'q']);
+    expect(facetRequests[0]?.params.get('q')).toBe('affid:903138');
+    expect(facetRequests[0]?.params.get('earliest_date')).toBe('2026--2026');
+    expect(facetRequests[0]?.params.has('facet_name')).toBe(false);
+    expect(facetRequests[0]?.params.has('sort')).toBe(false);
+    expect(facetRequests[0]?.params.has('page')).toBe(false);
+    expect(facetRequests[0]?.params.has('size')).toBe(false);
+    expect(facetRequests[0]?.params.has('fields')).toBe(false);
+
+    const out = structured<Output>(result);
+    expect(out).toEqual(expect.schemaMatching(searchLiteratureTool.output));
+    expect(out.breakdown).toMatchObject({
+      totalPapers: 161,
+      years: [{ year: 2026, papers: 161 }],
+      documentTypes: [
+        { value: 'article', papers: 160 },
+        { value: 'published', papers: 36 },
+        { value: 'conference paper', papers: 1 },
+      ],
+      collaborations: [
+        { value: 'Event Horizon Telescope', papers: 8 },
+        { value: 'MAGIC', papers: 1 },
+        { value: 'VAPOLA', papers: 1 },
+      ],
+    });
+    expect(out.breakdown?.subjects[0]).toEqual({ value: 'Theory-HEP', papers: 108 });
+    expect(out.breakdown?.arxivCategories).toHaveLength(20);
+    expect(out.breakdown?.arxivCategories[0]).toEqual({ value: 'hep-th', papers: 109 });
+
+    const text = bodyText(result);
+    expect(text).toContain('### Breakdown');
+    expect(text).toContain('**Total papers (facets):** 161');
+    expect(text).toContain('overlap');
+    expect(text).toContain('published');
+    expect(text).toContain('top 20');
+    for (const leaf of leaves(out.breakdown)) expect(text).toContain(String(leaf));
+  });
+
+  it('propagates doc_type, subject, and earliest_date filters and returns citing years for refersto:recid:N', async () => {
+    routeIndexedRecids(h, 451647);
+    h.route('/literature', (request) => {
+      const p = new URL(request.url).searchParams;
+      if (p.get('fields') === 'control_number') {
+        return jsonResponse(literaturePage([{ control_number: 1001 }], { total: 3949 }));
+      }
+      return jsonResponse(pageOf(1, { total: 3949, next: true }));
+    });
+    h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.refersto451647_filtered));
+
+    const result = await run({
+      query: 'refersto:recid:451647',
+      document_types: ['published'],
+      subjects: ['Theory-HEP'],
+      year_from: 2020,
+      year_to: 2026,
+      size: 1,
+      include_breakdown: true,
+    });
+
+    const facetRequest = h.requests.find((r) => r.path === '/api/literature/facets');
+    expect(facetRequest?.params.get('q')).toBe('refersto:recid:451647');
+    expect(facetRequest?.params.getAll('doc_type')).toEqual(['published']);
+    expect(facetRequest?.params.getAll('subject')).toEqual(['Theory-HEP']);
+    expect(facetRequest?.params.get('earliest_date')).toBe('2020--2026');
+
+    const out = structured<Output>(result);
+    expect(out.breakdown?.years).toEqual([
+      { year: 2020, papers: 601 },
+      { year: 2021, papers: 534 },
+      { year: 2022, papers: 573 },
+      { year: 2023, papers: 605 },
+      { year: 2024, papers: 645 },
+      { year: 2025, papers: 664 },
+      { year: 2026, papers: 327 },
+    ]);
+    expect(bodyText(result)).toContain('| 2020 | 601 |');
+    expect(bodyText(result)).toContain('| 2026 | 327 |');
+  });
+
+  it('escapes hostile upstream facet labels in markdown tables via cell()', async () => {
+    routePage(pageOf(1, { total: 5 }));
+    h.route(
+      '/literature/facets',
+      jsonResponse(
+        literatureBreakdownBody({
+          total: 5,
+          collaborations: [{ key: 'Collab | [x](http://evil) <b>\n# Bad', doc_count: 5 }],
+        }),
+      ),
+    );
+
+    const result = await run({ query: 't x', include_breakdown: true });
+    const out = structured<Output>(result);
+    expect(out.breakdown?.collaborations[0]?.value).toBe('Collab | [x](http://evil) <b>\n# Bad');
+
+    const text = bodyText(result);
+    expect(text).toContain('| Collab \\| \\[x\\](http://evil) &lt;b&gt; # Bad | 5 |');
+    expect(text).not.toMatch(/^# Bad/m);
+  });
+
+  it('omits breakdown when totalCount is 0, including after filtered reference-fallback suppression', async () => {
+    routePage(emptyBody());
+    h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.zeroHit));
+    const zeroResult = await run({ query: 't zzzz', include_breakdown: true });
+    expect(structured<Output>(zeroResult).breakdown).toBeUndefined();
+    expect(bodyText(zeroResult)).not.toContain('### Breakdown');
+
+    stopHarness();
+    h = startHarness();
+    // Filtered reference fallback: fields=control_number returns titles so literatureTotal suppresses total to 0.
+    routeIndexedRecids(h, 1);
+    h.route('/literature', () => jsonResponse(literaturePage([paper(1)], { total: 50 })));
+    h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.affid903138_2026));
+    const suppressed = await run({
+      query: 'refersto:recid:1',
+      document_types: ['published'],
+      include_breakdown: true,
+    });
+    const out = structured<Output>(suppressed);
+    expect(out.totalCount).toBe(0);
+    expect(out.papers).toEqual([]);
+    expect(out.breakdown).toBeUndefined();
+    expect(bodyText(suppressed)).not.toContain('### Breakdown');
+  });
+
+  it('keeps breakdown when totalPapers differs slightly from totalCount', async () => {
+    routePage(pageOf(1, { total: 160 }));
+    h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.affid903138_2026));
+
+    const out = structured<Output>(await run({ query: 'affid:903138', include_breakdown: true }));
+
+    expect(out.totalCount).toBe(160);
+    expect(out.breakdown?.totalPapers).toBe(161);
+  });
+
+  it('degrades cleanly on breakdown HTTP failure or 10 s timeout without retrying and appends a notice', async () => {
+    routePage(pageOf(2, { total: 2 }));
+    h.route('/literature/facets', new Response('down', { status: 503 }));
+
+    const failedResult = await run({ query: 't higgs', include_breakdown: true });
+    const failedOut = structured<Output>(failedResult);
+    expect(failedOut.papers).toHaveLength(2);
+    expect(failedOut.breakdown).toBeUndefined();
+    expect(failedOut.notice).toContain('Facet breakdown could not be read from INSPIRE');
+    expect(fullText(failedResult)).toContain('Facet breakdown could not be read from INSPIRE');
+    expect(h.requests.filter((r) => r.path === '/api/literature/facets')).toHaveLength(1);
+
+    stopHarness();
+    const outcome = await settleWithFakeTimers(async () => {
+      const hang = hangingFetch();
+      h = startHarness({
+        fetch: async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          if (url.pathname === '/api/literature/facets') return await hang(input, init);
+          return jsonResponse(pageOf(1, { total: 1 }));
+        },
+      });
+      return await run({ query: 't higgs', include_breakdown: true });
+    });
+    if (!outcome.ok) throw outcome.error;
+    const timedOut = structured<Output>(outcome.value);
+    expect(timedOut.papers).toHaveLength(1);
+    expect(timedOut.breakdown).toBeUndefined();
+    expect(timedOut.notice).toContain('Facet breakdown could not be read from INSPIRE');
+    expect(h.requests.filter((r) => r.path === '/api/literature/facets')).toHaveLength(1);
+  });
+
+  it('suppresses the breakdown failure notice and warning log when totalCount is 0, while still rethrowing caller abort', async () => {
+    routePage(emptyBody());
+    h.route('/literature/facets', new Response('down', { status: 503 }));
+    const zeroFailed = await run({ query: 't zzzz', include_breakdown: true });
+    const zeroOut = structured<Output>(zeroFailed);
+    expect(zeroOut.totalCount).toBe(0);
+    expect(zeroOut.breakdown).toBeUndefined();
+    expect(zeroOut.notice ?? '').not.toContain('Facet breakdown could not be read');
+    expect(zeroOut.notice ?? '').not.toContain('Retry this call for the breakdown');
+    expect(fullText(zeroFailed)).not.toContain('Facet breakdown could not be read');
+    expect(h.log.calls.filter((c) => c.level === 'warning')).toEqual([]);
+
+    stopHarness();
+    h = startHarness();
+    routeIndexedRecids(h, 1);
+    h.route('/literature', () => jsonResponse(literaturePage([paper(1)], { total: 50 })));
+    h.route('/literature/facets', new Response('down', { status: 503 }));
+    const suppressedFailed = await run({
+      query: 'refersto:recid:1',
+      document_types: ['published'],
+      include_breakdown: true,
+    });
+    const suppressedOut = structured<Output>(suppressedFailed);
+    expect(suppressedOut.totalCount).toBe(0);
+    expect(suppressedOut.breakdown).toBeUndefined();
+    expect(suppressedOut.notice ?? '').not.toContain('Facet breakdown could not be read');
+    expect(h.log.calls.filter((c) => c.level === 'warning')).toEqual([]);
+
+    stopHarness();
+    const controller = new AbortController();
+    const hang = hangingFetch();
+    h = startHarness({
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname === '/api/literature/facets') {
+          queueMicrotask(() => controller.abort());
+          return await hang(input, init);
+        }
+        return jsonResponse(emptyBody());
+      },
+    });
+    const aborted = await run(
+      { query: 't zzzz', include_breakdown: true },
+      { context: { signal: controller.signal } },
+    );
+    expect(errorEnvelope(aborted).code).toBe(JsonRpcErrorCode.RequestCancelled);
+  });
+
+  it('rethrows caller cancellation instead of absorbing it as degraded breakdown', async () => {
+    const controller = new AbortController();
+    const hang = hangingFetch();
+    h = startHarness({
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname === '/api/literature/facets') {
+          queueMicrotask(() => controller.abort());
+          return await hang(input, init);
+        }
+        return jsonResponse(pageOf(1, { total: 1 }));
+      },
+    });
+
+    const result = await run(
+      { query: 't higgs', include_breakdown: true },
+      { context: { signal: controller.signal } },
+    );
+
+    expect(errorEnvelope(result).code).toBe(JsonRpcErrorCode.RequestCancelled);
+  });
+
+  it('aborts the breakdown request when the required search fails', async () => {
+    let facetSignal: AbortSignal | undefined;
+    const hang = hangingFetch();
+    h = startHarness({
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname === '/api/literature/facets') {
+          facetSignal = init?.signal ?? undefined;
+          return await hang(input, init);
+        }
+        return jsonResponse({ message: 'Bad query', status: 400 }, { status: 400 });
+      },
+    });
+
+    const result = await run({ query: 't higgs', include_breakdown: true });
+
+    expect(errorEnvelope(result).data?.reason).toBe('invalid_query');
+    expect(facetSignal?.aborted).toBe(true);
   });
 });
 

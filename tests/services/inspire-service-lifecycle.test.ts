@@ -90,6 +90,46 @@ describe('production defaults', () => {
 
     expect(() => service.dispose()).not.toThrow();
   });
+
+  it('rejects queued optional-facet waiters cleanly when disposed', async () => {
+    const controller = new AbortController();
+    const pending: Promise<Response>[] = [];
+    let notifyTwo!: () => void;
+    const twoStarted = new Promise<void>((resolve) => {
+      notifyTwo = resolve;
+    });
+    const service = new InspireService({
+      version: '0.0.1',
+      fetch: (_input, init) => {
+        const p = new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+        pending.push(p);
+        if (pending.length === 2) notifyTwo();
+        return p;
+      },
+    });
+    const ctx = createMockContext({ signal: controller.signal });
+    const first = service.getLiteratureBreakdown('t a', {}, service.beginCall(ctx)).catch((e) => e);
+    const second = service
+      .getLiteratureBreakdown('t b', {}, service.beginCall(ctx))
+      .catch((e) => e);
+    const queued = service
+      .getLiteratureBreakdown('t c', {}, service.beginCall(ctx))
+      .catch((e) => e);
+    await twoStarted;
+    for (let i = 0; i < 4; i++) await Promise.resolve();
+    expect(pending).toHaveLength(2);
+
+    service.dispose();
+
+    const queuedErr = await queued;
+    expect(queuedErr).toBeInstanceOf(Error);
+    controller.abort(new Error('cleanup'));
+    await Promise.all([first, second]);
+  });
 });
 
 describe('beginCall', () => {

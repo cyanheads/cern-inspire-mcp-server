@@ -10,11 +10,17 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   blankAsUnset,
+  curlyQuoteNotice,
   moreResultsNotice,
+  normalizeQueryQuotes,
   pastLastPageNotice,
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
-import { isRecid } from '@/services/inspire/identifiers.js';
+import {
+  findMissingExactEntries,
+  isRecid,
+  prepareNamedSearchQuery,
+} from '@/services/inspire/identifiers.js';
 import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import { atLineStart, callerEcho, inline, printUrl, quote } from '@/utils/render.js';
 
@@ -173,16 +179,16 @@ function renderExperiment(e: ExperimentOutput, position: number): string[] {
 export const searchExperimentsTool = tool('cern_inspire_search_experiments', {
   title: 'Search INSPIRE experiments',
   description:
-    "Find experiments, collaborations, and facilities in INSPIRE-HEP (ATLAS, CMS, DUNE, Belle II, …) by name, accelerator, or INSPIRE legacy name (CERN-LHC-CMS); digits alone look up an experiment recid. Each record carries the accelerator, host institutions, collaboration and subgroups, classification, lifecycle dates (proposed, approved, started, completed, ongoing), INSPIRE's paper count, a description, and a literatureQuery to pass to cern_inspire_search_literature or cern_inspire_get_citation_summary for the experiment's papers. Returns one page of records; request the next with page and the same limit. Only the first 10,000 results of a query are reachable.",
+    'Find experiments, collaborations, and facilities in INSPIRE-HEP (ATLAS, CMS, DUNE, Belle II, …) by name, accelerator, or INSPIRE legacy name (CERN-LHC-CMS); digits alone look up an experiment recid. Accented Latin free text (Fréjus) automatically searches both the accented form and its ASCII fold in one request; an ASCII query can still miss accented records, so try the accented spelling if an ASCII search misses. Join several exact legacy_name:"NAME" clauses (case-sensitive, e.g. legacy_name:"CERN-LHC-ATLAS" OR legacy_name:"DUNE"), control_number:N clauses, or bare recids with OR to look up a batch in one call (missing entries are reported on a complete first page). Each record carries the accelerator, host institutions, collaboration and subgroups, classification, lifecycle dates (proposed, approved, started, completed, ongoing), INSPIRE\'s paper count, a description, and a literatureQuery to pass to cern_inspire_search_literature or cern_inspire_get_citation_summary for the experiment\'s papers. Returns one page of records; request the next with page and the same limit. Only the first 10,000 results of a query are reachable.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: z
       .string()
       .trim()
       .min(1)
-      .max(200)
+      .max(1000)
       .describe(
-        'Experiment, collaboration, accelerator, or facility name (ATLAS, LHCb, Tevatron), an INSPIRE legacy name (CERN-LHC-CMS), or an experiment recid (digits only).',
+        'Experiment, collaboration, accelerator, or facility name (ATLAS, LHCb, Tevatron; accented Latin free text also searches its ASCII fold, while an ASCII query can still miss accented records), an INSPIRE legacy name (CERN-LHC-CMS), or one or more exact legacy_name:"NAME" clauses (case-sensitive), control_number:N clauses, or bare experiment recids (digits only) joined with OR to resolve several in one call (up to 1,000 characters).',
       ),
     page: blankAsUnset(z.number().int().min(1).default(1)).describe(
       'Page number, starting at 1. page × effective limit (after clamping) may not exceed 10,000.',
@@ -229,7 +235,7 @@ export const searchExperimentsTool = tool('cern_inspire_search_experiments', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'INSPIRE answered 400 to a parameter value it refuses.',
       recovery:
-        'Retry cern_inspire_search_experiments with a plain experiment, collaboration, or accelerator name.',
+        'Retry cern_inspire_search_experiments with a plain experiment, collaboration, or accelerator name, or one or more legacy_name:"NAME" clauses or recids joined with OR (each name in double quotes).',
       severity: 'notice',
       thrownBy: 'service',
     },
@@ -278,9 +284,13 @@ export const searchExperimentsTool = tool('cern_inspire_search_experiments', {
       );
     }
 
+    const normalized = normalizeQueryQuotes(input.query);
+    const query = normalized.query;
+    const prepared = prepareNamedSearchQuery(query, 'legacy_name');
+
     const inspire = getInspireService();
     const result = await inspire.searchExperiments(
-      { query: input.query, page: input.page, size: input.limit },
+      { query, page: input.page, size: input.limit },
       inspire.beginCall(ctx),
     );
     const shown = result.experiments.length;
@@ -288,14 +298,38 @@ export const searchExperimentsTool = tool('cern_inspire_search_experiments', {
     ctx.enrich.total(result.total);
     ctx.log.info('Experiment search completed', { total: result.total, shown, page: input.page });
 
-    const notices: string[] = reduction ? [reduction] : [];
+    const notices: string[] = [
+      ...(reduction ? [reduction] : []),
+      ...(normalized.changed ? [curlyQuoteNotice(prepared.q)] : []),
+      ...(prepared.kind === 'folded'
+        ? [
+            `Also searched the ASCII form "${callerEcho(prepared.foldedQuery)}" alongside the original query.`,
+          ]
+        : []),
+    ];
+    if (prepared.kind === 'exact_list' && input.page === 1 && !result.hasMore && shown > 0) {
+      const returnedRecids = new Set(result.experiments.map((e) => e.recid));
+      const returnedNames = new Set(
+        result.experiments.flatMap((e) => (e.legacyName ? [e.legacyName] : [])),
+      );
+      const missing = findMissingExactEntries(prepared.entries, returnedRecids, returnedNames);
+      if (missing.length > 0) {
+        const formatted = missing.map((entry) =>
+          entry.kind === 'recid' ? `recid ${entry.value}` : callerEcho(entry.clause),
+        );
+        const caseHint = missing.some((entry) => entry.kind === 'name')
+          ? ' (legacy_name values are exact and case-sensitive)'
+          : '';
+        notices.push(`No INSPIRE experiment matched: ${formatted.join(', ')}${caseHint}.`);
+      }
+    }
     if (shown === 0) {
       notices.push(
         result.total > 0
           ? pastLastPageNotice(input.page, result.total, input.limit)
-          : isRecid(input.query)
-            ? `No INSPIRE experiment record has recid ${input.query}; search by experiment, collaboration, or accelerator name instead.`
-            : `No INSPIRE experiment matched "${callerEcho(input.query)}". Try the collaboration's common name or the accelerator (LHC, Tevatron), or search papers with cern_inspire_search_literature using "collaboration:NAME".`,
+          : isRecid(query)
+            ? `No INSPIRE experiment record has recid ${query}; search by experiment, collaboration, or accelerator name instead.`
+            : `No INSPIRE experiment matched "${callerEcho(query)}". Try the collaboration's common name, the accelerator (LHC, Tevatron), or the accented spelling if you searched in ASCII; exact legacy_name:"NAME" clauses are case-sensitive (join several with OR), or search papers with cern_inspire_search_literature using "collaboration:NAME".`,
       );
     }
 

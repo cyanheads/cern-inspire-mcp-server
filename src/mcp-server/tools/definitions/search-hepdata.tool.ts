@@ -11,8 +11,10 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   blankAsUnset,
+  curlyQuoteNotice,
   hasEmptyQueryField,
   moreResultsNotice,
+  normalizeQueryQuotes,
   pastLastPageNotice,
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
@@ -216,8 +218,11 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
     ctx.enrich({ truncated: false, shown: 0, cap: input.size });
     ctx.enrich.total(0);
 
+    const normalized = normalizeQueryQuotes(input.query);
+    const query = normalized.query;
+
     // The data collection runs INSPIRE's literature query parser, which reads an empty clause as free text.
-    if (hasEmptyQueryField(input.query)) {
+    if (hasEmptyQueryField(query)) {
       throw ctx.fail(
         'invalid_query',
         'A recognized INSPIRE field clause has no value; use "t higgs", for example.',
@@ -233,7 +238,7 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
 
     const inspire = getInspireService();
     const result = await inspire.searchHepdata(
-      { query: input.query, sort: input.sort, page: input.page, size: input.size },
+      { query, sort: input.sort, page: input.page, size: input.size },
       inspire.beginCall(ctx),
     );
     ctx.enrich.total(result.total);
@@ -244,12 +249,15 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
       page: input.page,
     });
 
-    const notices: string[] = reduction ? [reduction] : [];
+    const notices: string[] = [
+      ...(reduction ? [reduction] : []),
+      ...(normalized.changed ? [curlyQuoteNotice(query)] : []),
+    ];
     if (result.records.length === 0) {
       notices.push(
         result.total > 0
           ? pastLastPageNotice(input.page, result.total, input.size)
-          : `No HEPData record matched "${callerEcho(input.query)}". HEPData keywords use phrases like "Inclusive", "Differential Cross Section", and reactions like "P P --> TOP TOPBAR X"; try fewer words or a collaborations.value:NAME clause, or find the paper with cern_inspire_search_literature.`,
+          : `No HEPData record matched "${callerEcho(query)}". HEPData keywords use phrases like "Inclusive", "Differential Cross Section", and reactions like "P P --> TOP TOPBAR X"; try fewer words or a collaborations.value:NAME clause, or find the paper with cern_inspire_search_literature.`,
       );
     }
 

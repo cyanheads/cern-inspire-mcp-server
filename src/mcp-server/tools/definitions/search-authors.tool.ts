@@ -49,7 +49,7 @@ const authorProfileSchema = z
       .string()
       .optional()
       .describe(
-        'INSPIRE BAI (exact, case-sensitive); use in literature queries as "a <BAI>" or pass as author to cern_inspire_get_citation_summary.',
+        'INSPIRE BAI (exact; case-sensitive in cern_inspire_search_authors and cern_inspire_get_citation_summary author, case-insensitive in literature queries "a <BAI>" and "exactauthor:<BAI>").',
       ),
     orcid: z.string().optional().describe('ORCID iD, when the profile links one.'),
     inspireId: z

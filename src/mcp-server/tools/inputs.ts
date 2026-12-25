@@ -17,7 +17,7 @@ import {
   PAPER_ID_PATTERN,
   stripArxivVersion,
 } from '@/services/inspire/identifiers.js';
-import { QUERY_FIELDS, queryTokens } from '@/services/inspire/query-tokens.js';
+import { QUERY_FIELDS, queryTokens, singleQuoteEnd } from '@/services/inspire/query-tokens.js';
 import type { FacetFilters } from '@/services/inspire/types.js';
 import { DOCUMENT_TYPES, SUBJECTS } from '@/services/inspire/vocabulary.js';
 import { callerEcho } from '@/utils/render.js';
@@ -43,6 +43,43 @@ export const moreResultsNotice = (
   value: number,
 ): string => `More results: request page ${nextPage} with ${param} ${value}.`;
 
+const isCurlyDoubleQuote = (code: number) => code >= 0x201c && code <= 0x201f;
+
+/**
+ * Replaces curly double quotes (`“`, `”`, `„`, `‟`; U+201C–U+201F) with ASCII `"`
+ * outside straight double-quoted spans `"..."` (honoring `\"`) and `/regex/`
+ * literals (where `/` starts a token or directly follows `:`). Apostrophes and
+ * curly single quotes do not open skipped spans and stay untouched. Linear O(n).
+ */
+export function normalizeQueryQuotes(query: string): { changed: boolean; query: string } {
+  let parts: string[] | undefined;
+  let last = 0;
+  let tokenStart = 0;
+  for (let i = 0; i < query.length; i++) {
+    const char = query.charAt(i);
+    if (char === '"' || (char === '/' && (i === tokenStart || query[i - 1] === ':'))) {
+      for (i++; i < query.length; i++) {
+        if (query[i] === '\\') i++;
+        else if (query[i] === char) break;
+      }
+    } else if (char === '(' || char === ')' || /\s/.test(char)) {
+      tokenStart = i + 1;
+    } else if (isCurlyDoubleQuote(query.charCodeAt(i))) {
+      parts ??= [];
+      parts.push(query.slice(last, i), '"');
+      last = i + 1;
+    }
+  }
+  if (!parts) return { query, changed: false };
+  parts.push(query.slice(last));
+  return { query: parts.join(''), changed: true };
+}
+
+/** Notice naming the normalized query when curly double quotes were replaced with ASCII `"`. */
+export function curlyQuoteNotice(sentQuery: string): string {
+  return `Curly double quotes were replaced with ASCII double quotes: query sent as "${callerEcho(sentQuery)}".`;
+}
+
 /**
  * Finds an empty standalone recognized `field:` clause, including empty quoted values, ignoring nonempty quoted and regex values
  * and embedded selectors. This is a linear scan, not a complete query parser:
@@ -54,15 +91,26 @@ export function hasEmptyQueryField(query: string): boolean {
   let firstColon = -1;
   for (let i = 0; i < query.length; i++) {
     const char = query.charAt(i);
-    if (char === '"' || char === "'" || (char === '/' && (i === start || query[i - 1] === ':'))) {
+    if (char === '"' || (char === '/' && (i === start || query[i - 1] === ':'))) {
       const quote = char;
       for (i++; i < query.length; i++) {
         if (query[i] === '\\') i++;
         else if (query[i] === quote) break;
       }
+    } else if (char === "'") {
+      const end = singleQuoteEnd(query, i, start);
+      if (end >= 0) i = end;
     } else if (char === '(' || char === ')' || /\s/.test(char)) {
-      // A nonempty colon-bearing token (DOI, URL, nested selector) is opaque.
-      if ((char === '(' || char === ')') && firstColon >= start && firstColon < i - 1) continue;
+      // A nonempty unquoted colon-bearing token (DOI, URL, nested selector) is opaque.
+      const quotedValue =
+        firstColon >= start && (query[firstColon + 1] === '"' || query[firstColon + 1] === "'");
+      if (
+        (char === '(' || char === ')') &&
+        firstColon >= start &&
+        firstColon < i - 1 &&
+        !quotedValue
+      )
+        continue;
       if (start < i) tokens.push(query.slice(start, i).toLowerCase());
       if (char === '(' || char === ')') tokens.push(char);
       start = i + 1;
@@ -263,14 +311,15 @@ const paperIdError = (value: unknown) => {
   const record = typeof value === 'string' ? hepdataRecordNumber(value) : undefined;
   return record
     ? `A hepdata.net/record/${record} link names HEPData record ${record}, not a paper: ${hepdataRecordRoute(record)}.`
-    : 'Expected an INSPIRE recid (451647), an arXiv ID (1207.7214 or hep-th/9711200), or a DOI (10.1016/…).';
+    : 'Expected an INSPIRE recid (451647), an arXiv ID (1207.7214 or hep-th/9711200), a DOI (10.1016/…), or an INSPIRE texkey (Maldacena:1997re).';
 };
 
 /**
  * One paper identifier, normalized before the length and pattern checks (see
- * `normalizePaperId`): recid, new or old arXiv ID, or DOI, at most 256 characters.
- * The pattern runs as a refinement, so the advertised JSON Schema carries no
- * `pattern` that would reject the prefixed and URL spellings the preprocess maps.
+ * `normalizePaperId`): recid, new or old arXiv ID, DOI, or INSPIRE texkey, at
+ * most 256 characters. The pattern runs as a refinement, so the advertised JSON
+ * Schema carries no `pattern` that would reject the prefixed and URL spellings
+ * the preprocess maps.
  */
 export const paperInput = z
   .preprocess(
@@ -281,7 +330,7 @@ export const paperInput = z
       .refine((id) => PAPER_ID_PATTERN.test(id), { error: (issue) => paperIdError(issue.input) }),
   )
   .describe(
-    "INSPIRE recid (e.g. 451647), arXiv ID (1207.7214 or hep-th/9711200, with or without 'arXiv:', a version suffix, or an https://arxiv.org/abs/ or https://arxiv.org/pdf/ prefix), DOI (10.1016/…, with or without 'doi:' or an https://doi.org/ prefix; no * or ? wildcards), an https://inspirehep.net/literature/<recid> URL, or HEPData's ins<recid> form, alone or in an https://www.hepdata.net/record/ins<recid> URL. Up to 256 characters.",
+    "INSPIRE recid (e.g. 451647), arXiv ID (1207.7214 or hep-th/9711200, with or without 'arXiv:' or 'arXiv ', a version suffix, or an https://arxiv.org/abs/, https://arxiv.org/pdf/, or https://arxiv.org/html/ prefix), DOI (10.1016/… or 10.48550/arXiv.…, with or without 'doi:' or an https://doi.org/ prefix; no * or ? wildcards), INSPIRE texkey (e.g. Maldacena:1997re, de Wit:1984pk, or 'tHooft:1973jz, with or without 'texkey:', 'texkey ', or double quotes), an https://inspirehep.net/literature/<recid> URL, or HEPData's ins<recid> form, alone or in an https://www.hepdata.net/record/ins<recid> URL. Up to 256 characters.",
   );
 
 /**

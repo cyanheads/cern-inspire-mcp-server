@@ -17,7 +17,7 @@ export const inspireLiteratureResource = resource('inspire://literature/{recid}'
   name: 'inspire_literature',
   title: 'INSPIRE literature record',
   description:
-    'One INSPIRE-HEP literature record by recid, as the cern_inspire_get_paper dossier in JSON: title, abstract, contributors (first 25 at authorOffset 0; authorCount gives the total), every thesis supervisor, affiliation names and linked institution recids for both, recorded roles, thesis details, public attached-document links, publication with conference and proceedings links, identifiers, citation counts, linked experiments, texkeys, and HEPData availability. A recid INSPIRE has merged into another record serves the surviving record, with mergedFrom naming the recid in the URI. Use cern_inspire_get_paper with author_offset set to nextAuthorOffset for further contributor pages, or to look a paper up by arXiv ID or DOI.',
+    'One INSPIRE-HEP literature record by recid, as the cern_inspire_get_paper dossier in JSON: title, withdrawn status, INSPIRE public notes, related literature records, abstract, contributors (first 25 at authorOffset 0; authorCount gives the total), every thesis supervisor, affiliation names and linked institution recids for both, recorded roles, thesis details, public attached-document links, publication with material qualifiers and conference and proceedings links, identifiers with non-publication DOI material qualifiers, citation counts, linked experiments, texkeys, and HEPData availability. A recid INSPIRE has merged into another record serves the surviving record, with mergedFrom naming the recid in the URI. Use cern_inspire_get_paper with author_offset set to nextAuthorOffset for further contributor pages, or to look a paper up by arXiv ID, DOI, or texkey (and optionally fetch its reference list).',
   mimeType: 'application/json',
   params: z.object({
     recid: z
@@ -31,7 +31,7 @@ export const inspireLiteratureResource = resource('inspire://literature/{recid}'
     {
       reason: 'paper_not_found',
       code: JsonRpcErrorCode.NotFound,
-      when: 'The recid matches no INSPIRE literature record.',
+      when: 'The recid matches no published INSPIRE literature record.',
       recovery:
         'Find the record with cern_inspire_search_literature using title words, an author, or the arXiv number, then call cern_inspire_get_paper with its recid.',
     },
@@ -72,7 +72,20 @@ export const inspireLiteratureResource = resource('inspire://literature/{recid}'
       inspire.beginCall(ctx),
       { requireHepdata: true },
     );
-    if (!lookup) {
+    if (lookup.kind === 'unpublished') {
+      const merged = lookup.mergedFrom ? ` (merged from recid ${lookup.mergedFrom})` : '';
+      throw ctx.fail(
+        'paper_not_found',
+        `INSPIRE holds a literature record that it does not publish for recid ${lookup.recid}${merged}.`,
+        {
+          recid: params.recid,
+          ...(lookup.mergedFrom
+            ? { mergedFrom: lookup.mergedFrom, targetRecid: lookup.recid }
+            : {}),
+        },
+      );
+    }
+    if (lookup.kind === 'missing') {
       throw ctx.fail('paper_not_found', `No INSPIRE literature record has recid ${params.recid}.`, {
         recid: params.recid,
       });

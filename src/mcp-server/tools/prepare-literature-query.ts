@@ -33,21 +33,26 @@ export async function prepareLiteratureQuery(
     );
   }
 
-  const identifiers = new Map<string, string>();
+  const identifiers = new Map<string, string | undefined>();
   const recids = new Set<string>();
   for (const clause of clauses) {
     if (clause.kind === 'recid') {
       recids.add(canonicalRecid(clause.digits));
     } else if (clause.kind !== 'bare_number') {
       const key = `${clause.kind}:${paperIdKey(clause.kind, clause.id)}`;
-      if (identifiers.has(key)) continue;
-      const recid = await inspire.resolveQueryPaper(clause.kind, clause.id, call);
+      let recid: string | undefined;
+      if (identifiers.has(key)) {
+        recid = identifiers.get(key);
+      } else {
+        recid = await inspire.resolveQueryPaper(clause.kind, clause.id, call);
+        identifiers.set(key, recid);
+      }
       if (recid === undefined) {
+        if (clause.kind === 'texkey' && clause.speculative) continue;
         throw invalid(
           `"${errorText(query.slice(clause.start, clause.end))}" did not identify exactly one INSPIRE paper; use ${clause.relation}:recid:N.`,
         );
       }
-      identifiers.set(key, recid);
     }
   }
 
@@ -56,6 +61,7 @@ export async function prepareLiteratureQuery(
   const pairs = new Set<string>();
   const missing = new Set<string>();
   const unindexed = new Set<string>();
+  const unpublished = new Set<string>();
   let offset = 0;
   for (const clause of clauses) {
     const { start, end } = clause;
@@ -66,6 +72,7 @@ export async function prepareLiteratureQuery(
       const record = known.get(source);
       if (record?.kind === 'missing') missing.add(source);
       if (record?.kind === 'unindexed') unindexed.add(source);
+      if (record?.kind === 'unpublished') unpublished.add(source);
       if (
         record?.kind === 'indexed' &&
         (record.recid !== source || (clause.relation && record.recid !== clause.digits))
@@ -77,7 +84,10 @@ export async function prepareLiteratureQuery(
       }
     } else if (clause.kind !== 'bare_number') {
       const recid = identifiers.get(`${clause.kind}:${paperIdKey(clause.kind, clause.id)}`);
-      if (recid === undefined) throw new Error('Missing relation identifier lookup result');
+      if (recid === undefined) {
+        if (clause.kind === 'texkey' && clause.speculative) continue;
+        throw new Error('Missing relation identifier lookup result');
+      }
       sent = `${clause.relation}:recid:${recid}`;
     }
     if (written === sent) continue;
@@ -92,6 +102,10 @@ export async function prepareLiteratureQuery(
   if (unindexed.size > 0)
     notices.push(
       `INSPIRE serves a literature record that its search did not return for recid ${[...unindexed].join(', ')}.`,
+    );
+  if (unpublished.size > 0)
+    notices.push(
+      `INSPIRE holds a literature record that it does not publish for recid ${[...unpublished].join(', ')}.`,
     );
   edits.push(query.slice(offset));
   return { query: edits.join(''), notices };

@@ -11,9 +11,11 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   authorIdInput,
   blankAsUnset,
+  curlyQuoteNotice,
   documentTypesInput,
   formatAppliedFilters,
   hasEmptyQueryField,
+  normalizeQueryQuotes,
   subjectsInput,
   yearFromInput,
   yearToInput,
@@ -264,9 +266,11 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
         excludeSelfCitations: input.exclude_self_citations,
       }),
     });
-    ctx.enrich.echo(input.query || input.author || '');
+    const normalized = input.query ? normalizeQueryQuotes(input.query) : undefined;
+    const query = normalized?.query;
+    ctx.enrich.echo(query || input.author || '');
 
-    if (input.query && hasEmptyQueryField(input.query)) {
+    if (query && hasEmptyQueryField(query)) {
       throw ctx.fail(
         'invalid_query',
         'A recognized INSPIRE field clause has no value; use "a Witten", for example.',
@@ -326,9 +330,10 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
         query: `authors.recid:${resolved.recid}`,
       };
     } else {
-      const sent = await prepareLiteratureQuery(input.query ?? '', inspire, call, (message) =>
+      const sent = await prepareLiteratureQuery(query ?? '', inspire, call, (message) =>
         ctx.fail('invalid_query', message),
       );
+      if (normalized?.changed) notices.push(curlyQuoteNotice(sent.query));
       notices.push(...sent.notices);
       target = { kind: 'query', query: sent.query };
     }

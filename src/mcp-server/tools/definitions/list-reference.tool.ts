@@ -80,13 +80,18 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'a NAME or BAI',
       meaning:
-        'Author. A name matches its spelling variants; a BAI matches exactly that profile (exact and case-sensitive, usually with the full first name).',
+        'Author. A name matches its spelling variants; a BAI matches that profile (exact spelling, usually with the full first name; case-insensitive in literature queries a and exactauthor:, case-sensitive in cern_inspire_search_authors and cern_inspire_get_citation_summary author).',
       example: 'a Edward.Witten.1',
     },
     {
       term: 'exactauthor:BAI',
-      meaning: 'Papers signed by exactly this author BAI.',
+      meaning: 'Papers signed by exactly this author BAI (case-insensitive in literature queries).',
       example: 'exactauthor:Edward.Witten.1',
+    },
+    {
+      term: 'fa NAME',
+      meaning: 'First author.',
+      example: 'fa Maldacena, J',
     },
     {
       term: 'authors.recid:N',
@@ -94,16 +99,37 @@ const REFERENCE: Record<Topic, Entry[]> = {
         'Papers by the author profile with recid N — the literatureQuery cern_inspire_search_authors returns.',
       example: 'authors.recid:983328',
     },
+    {
+      term: 'supervisors.recid:N',
+      meaning: 'Theses supervised by the author profile with recid N.',
+      example: 'supervisors.recid:999108',
+    },
     { term: 't WORDS', meaning: 'Title words.', example: 't higgs boson' },
+    {
+      term: 'fulltext "PHRASE"',
+      meaning: 'Phrase in full text where INSPIRE indexes it.',
+      example: 'fulltext "firewall paradox"',
+    },
     {
       term: 'cn NAME / collaboration:NAME',
       meaning: 'Collaboration name, case-insensitive.',
       example: 'cn atlas and t higgs',
     },
     {
+      term: 'de YYYY-MM / de A->B',
+      meaning:
+        'Earliest date in a year, month, open range (de > YYYY), or inclusive range (matches year_from/year_to); prefer de or year_from/year_to over date.',
+      example: 'de 2024-06->2024-07',
+    },
+    {
+      term: 'da > YYYY-MM-DD / da YYYY-MM',
+      meaning: 'Record added to INSPIRE after a day or in a month.',
+      example: 'da > 2026-12-20',
+    },
+    {
       term: 'date YEAR / date > YEAR',
       meaning:
-        'Publication date: one year, or an open range with a comparison (after or before a year).',
+        'Matches any date on the record (much wider than publication or earliest date, and date YYYY-MM can time out); prefer de or year_from/year_to instead.',
       example: 'date > 2025',
     },
     {
@@ -112,15 +138,20 @@ const REFERENCE: Record<Topic, Entry[]> = {
       example: 't higgs and topcite 500+',
     },
     {
+      term: 'topcite A->B',
+      meaning: 'Papers with a citation count in the inclusive range A to B.',
+      example: 'topcite 100->200',
+    },
+    {
       term: 'refersto:recid:N',
       meaning:
-        'Papers that cite record N (its citations). For a paper identifier, use recid:N, arxiv:ID, eprint:ID, or doi:DOI. The literature tools resolve the identifier to a recid. cern_inspire_get_paper returns this query for a paper as citingQuery.',
+        'Papers that cite record N (its citations). For a paper identifier, use recid:N, arxiv:ID, eprint:ID, doi:DOI, or a case-sensitive texkey (double-quote texkeys with spaces or apostrophes). The literature tools resolve the identifier to a recid. cern_inspire_get_paper returns this query for a paper as citingQuery.',
       example: 'refersto:recid:1124337',
     },
     {
       term: 'citedby:recid:N',
       meaning:
-        'Papers that record N cites (its references). For a paper identifier, use recid:N, arxiv:ID, eprint:ID, or doi:DOI. The literature tools resolve the identifier to a recid. cern_inspire_get_paper returns this query for a paper as referencesQuery.',
+        'Papers that record N cites (its references) — returns only references INSPIRE has linked to a literature record (use cern_inspire_get_paper with max_references for the full reference list, unlinked entries included). For a paper identifier, use recid:N, arxiv:ID, eprint:ID, doi:DOI, or a case-sensitive texkey (double-quote texkeys with spaces or apostrophes). The literature tools resolve the identifier to a recid. cern_inspire_get_paper returns this query for a paper as referencesQuery.',
       example: 'citedby:recid:1124337',
     },
     {
@@ -136,6 +167,11 @@ const REFERENCE: Record<Topic, Entry[]> = {
     },
     { term: 'eprint ID', meaning: 'arXiv eprint number.', example: 'eprint 1207.7214' },
     {
+      term: 'primarch CAT',
+      meaning: 'Primary arXiv category.',
+      example: 'primarch hep-th',
+    },
+    {
       term: 'arxiv:ID',
       meaning:
         'arXiv ID, new or old style. INSPIRE indexes it without a version, so the query of cern_inspire_search_literature, cern_inspire_export_citations, and cern_inspire_get_citation_summary removes a vN suffix before sending and names the rewrite in a notice.',
@@ -145,6 +181,17 @@ const REFERENCE: Record<Topic, Entry[]> = {
       term: 'doi:DOI',
       meaning: 'DOI, matched case-insensitively.',
       example: 'doi:10.1016/j.physletb.2012.08.020',
+    },
+    {
+      term: 'texkey KEY',
+      meaning:
+        "Paper by citation key, older keys included (exported entries return under INSPIRE's current key, e.g. Chatrchyan:2012ufa exports as CMS:2012qbp); join several with or, and double-quote keys with spaces or apostrophes.",
+      example: 'texkey ATLAS:2012yve',
+    },
+    {
+      term: 'rn REPORT',
+      meaning: 'Report number.',
+      example: 'rn CERN-PH-EP-2012-218',
     },
     {
       term: 'recid:N',
@@ -174,6 +221,11 @@ const REFERENCE: Record<Topic, Entry[]> = {
       term: 'and / or / not',
       meaning: 'Combine terms; parentheses group them.',
       example: 'a Edward.Witten.1 and not t string',
+    },
+    {
+      term: 'accent matching',
+      meaning:
+        'Bare words, aff, and cn match accents literally; t and a fold accents so accented and ASCII forms match the same papers.',
     },
     {
       term: 'sort',
@@ -206,19 +258,19 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'arXiv ID',
       meaning:
-        "New style NNNN.NNNNN or old style archive/NNNNNNN. INSPIRE stores it without a version suffix: the paper input of cern_inspire_get_paper strips 'arXiv:', vN (either case), and arxiv.org URLs, and cern_inspire_search_literature, cern_inspire_export_citations, and cern_inspire_get_citation_summary send an arXiv clause's ID without its vN, with a notice. In refersto: and citedby: clauses, use arxiv:ID or eprint:ID to resolve the paper to its recid.",
+        "New style NNNN.NNNNN or old style archive/NNNNNNN. INSPIRE stores it without a version suffix: the paper input of cern_inspire_get_paper strips 'arXiv:' or 'arXiv ', vN (either case), and https://arxiv.org/abs/, https://arxiv.org/pdf/, or https://arxiv.org/html/ URLs (including query strings and fragments), and cern_inspire_search_literature, cern_inspire_export_citations, and cern_inspire_get_citation_summary send an arXiv clause's ID without its vN, with a notice. In refersto: and citedby: clauses, use arxiv:ID or eprint:ID to resolve the paper to its recid.",
       example: '1207.7214',
     },
     {
       term: 'DOI',
       meaning:
-        "Publisher DOI, matched case-insensitively. The paper input of cern_inspire_get_paper strips 'doi:' and https://doi.org/ prefixes; a literature query takes doi:DOI.",
+        "Publisher DOI, matched case-insensitively. The paper input of cern_inspire_get_paper strips 'doi:' and https://doi.org/ prefixes and falls back to the embedded arXiv ID for 10.48550/arXiv.* DataCite DOIs when the DOI is not stored on the record; a literature query takes doi:DOI.",
       example: '10.1016/j.physletb.2012.08.020',
     },
     {
       term: 'INSPIRE BAI',
       meaning:
-        'Author identifier: exact and case-sensitive, usually with the full first name (Jane.Doe.1, not J.Doe.1). Find it with cern_inspire_search_authors.',
+        'Author identifier: exact spelling, usually with the full first name (Jane.Doe.1, not J.Doe.1); case-sensitive in cern_inspire_search_authors and cern_inspire_get_citation_summary author, case-insensitive in literature queries (a and exactauthor:). Find it with cern_inspire_search_authors.',
       example: 'Edward.Witten.1',
     },
     {
@@ -240,7 +292,7 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'experiment legacy name',
       meaning:
-        'An experiment\'s canonical name, exact and case-sensitive; select its papers with accelerator_experiments.legacy_name:"NAME".',
+        'An experiment\'s canonical name, exact and case-sensitive; select its papers with accelerator_experiments.legacy_name:"NAME". In cern_inspire_search_experiments, join exact legacy_name:"NAME" clauses, control_number:N clauses, or bare experiment recids with OR (up to 1,000 characters) to look up several in one call.',
       example: 'CERN-LHC-ATLAS',
     },
     {
@@ -252,13 +304,13 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'institution legacy ICN',
       meaning:
-        'The name INSPIRE records for an institution on papers: what authors[].affiliations[].name in cern_inspire_get_paper and legacyIcn in cern_inspire_search_institutions carry, and what aff NAME matches. legacy_ICN:"NAME" as the query of cern_inspire_search_institutions finds its record, exact and case-sensitive, one name per call.',
+        'The name INSPIRE records for an institution on papers: what authors[].affiliations[].name in cern_inspire_get_paper and legacyIcn in cern_inspire_search_institutions carry, and what aff NAME matches. In cern_inspire_search_institutions, legacy_ICN:"NAME" finds a record (exact and case-sensitive), and several legacy_ICN:"NAME" clauses, control_number:N clauses, or bare institution recids can be joined with OR (up to 1,000 characters) to look up a batch in one call.',
       example: 'Tokyo U.',
     },
     {
       term: 'texkey',
       meaning:
-        "INSPIRE's citation key, used by the BibTeX and LaTeX entries of cern_inspire_export_citations.",
+        "INSPIRE's citation key, used by the BibTeX and LaTeX entries of cern_inspire_export_citations and accepted (case-sensitive) by cern_inspire_get_paper (with or without 'texkey:', 'texkey ', or double quotes) and by refersto:/citedby: clauses.",
       example: 'ATLAS:2012yve',
     },
     {

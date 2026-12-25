@@ -198,6 +198,17 @@ describe('the author | query choice', () => {
     expect(structured<Output>(result).target.kind).toBe('author');
   });
 
+  it('normalizes Unicode dashes in an ORCID author target', async () => {
+    routeAuthor();
+    routeSummary();
+
+    const result = await run({ author: '0000\u20130002\u20139127\u20131687' });
+
+    expect(result.isError).toBeFalsy();
+    expect(h.requests[0]?.params.get('q')).toBe('ids.value:0000-0002-9127-1687');
+    expect(structured<Output>(result).target.kind).toBe('author');
+  });
+
   it('reads a whitespace-only query beside an author as unset', async () => {
     routeAuthor();
     routeSummary();

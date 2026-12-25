@@ -182,20 +182,20 @@ describe('input', () => {
     expect(params()?.get('q')).toBe('Belle II');
   });
 
-  it('accepts a query of exactly 200 characters', async () => {
+  it('accepts a query of exactly 1000 characters', async () => {
     routePage();
 
-    const result = await run({ query: 'x'.repeat(200) });
+    const result = await run({ query: 'x'.repeat(1000) });
 
     expect(result.isError).toBeFalsy();
-    expect(params()?.get('q')).toHaveLength(200);
+    expect(params()?.get('q')).toHaveLength(1000);
   });
 
   it.each<[string, Record<string, unknown>]>([
     ['a missing query', {}],
     ['an empty query', { query: '' }],
     ['a whitespace-only query', { query: '   \t ' }],
-    ['a query over 200 characters', { query: 'x'.repeat(201) }],
+    ['a query over 1000 characters', { query: 'x'.repeat(1001) }],
     ['a boolean query', { query: true }],
     ['limit 0', { query: 'ATLAS', limit: 0 }],
     ['a negative limit', { query: 'ATLAS', limit: -1 }],
@@ -259,6 +259,123 @@ describe('query routing', () => {
     expect(result.isError).toBeFalsy();
     expect(params()?.get('q')).toBe('control_number:1108541');
   });
+
+  it('normalizes curly double quotes in legacy_name queries with a notice on both surfaces', async () => {
+    routePage();
+
+    const result = await run({ query: 'legacy_name:\u201cCERN-LHC-ATLAS\u201d' });
+
+    const out = structured<Output>(result);
+    expect(params()?.get('q')).toBe('legacy_name:"CERN-LHC-ATLAS"');
+    expect(out.notice).toContain('Curly double quotes');
+    expect(out.notice).toContain('legacy_name:"CERN-LHC-ATLAS"');
+    expect(fullText(result)).toContain('Curly double quotes');
+    expect(fullText(result)).toContain('legacy_name:"CERN-LHC-ATLAS"');
+  });
+
+  it('folds accented Latin free text into (orig) OR (folded) in one request with a notice on both surfaces', async () => {
+    // Captured shape from issue-43/captures/frejus-or.json
+    routePage(
+      experimentPage([
+        { control_number: 1110457, legacy_name: 'FREJUS' },
+        { control_number: 1108843, legacy_name: 'FREJUS-NEMO-2' },
+        { control_number: 1108356, legacy_name: 'FREJUS-NEMO-3' },
+      ]),
+    );
+
+    const result = await run({ query: 'Fréjus' });
+
+    const out = structured<Output>(result);
+    expect(h.requests).toHaveLength(1);
+    expect(params()?.get('q')).toBe('(Fréjus) OR (Frejus)');
+    expect(out.experiments.map((e) => e.legacyName)).toEqual([
+      'FREJUS',
+      'FREJUS-NEMO-2',
+      'FREJUS-NEMO-3',
+    ]);
+    expect(out.notice).toContain('Frejus');
+    expect(fullText(result)).toContain('Frejus');
+  });
+
+  it('rewrites a multi-entry exact legacy_name/recid list with upper-case OR and reports missing entries case-sensitively', async () => {
+    // Captured shape from issue-44/captures/exp-multi-legacy-name.json
+    routePage(
+      experimentPage([
+        experimentMetadata({ control_number: 1346343, legacy_name: 'DUNE' }),
+        experimentMetadata({ control_number: 1108541, legacy_name: 'CERN-LHC-ATLAS' }),
+      ]),
+    );
+
+    const matched = await run({ query: 'legacy_name:"CERN-LHC-ATLAS" or 1346343' });
+    expect(h.requests).toHaveLength(1);
+    expect(params()?.get('q')).toBe('legacy_name:"CERN-LHC-ATLAS" OR control_number:1346343');
+    expect(structured<Output>(matched).notice).toBeUndefined();
+
+    // Leading-zero recids canonicalize so returned records match without false misses
+    h = startHarness();
+    routePage(
+      experimentPage([
+        experimentMetadata({ control_number: 1346343, legacy_name: 'DUNE' }),
+        experimentMetadata({ control_number: 1108541, legacy_name: 'CERN-LHC-ATLAS' }),
+      ]),
+    );
+    const padded = await run({
+      query: 'legacy_name:"CERN-LHC-ATLAS" or 001346343 or control_number:001346343',
+    });
+    expect(params()?.get('q')).toBe(
+      'legacy_name:"CERN-LHC-ATLAS" OR control_number:1346343 OR control_number:1346343',
+    );
+    expect(structured<Output>(padded).notice).toBeUndefined();
+
+    // Case-sensitive miss + deduplication
+    h = startHarness();
+    routePage(
+      experimentPage([experimentMetadata({ control_number: 1346343, legacy_name: 'DUNE' })]),
+    );
+    const partial = await run({
+      query: 'legacy_name:"cern-lhc-atlas" or legacy_name:"DUNE" or legacy_name:"cern-lhc-atlas"',
+    });
+    const out = structured<Output>(partial);
+    expect(out.notice).toContain('legacy_name:"cern-lhc-atlas"');
+    expect(out.notice?.match(/cern-lhc-atlas/g)).toHaveLength(1);
+    expect(fullText(partial)).toContain('legacy_name:"cern-lhc-atlas"');
+
+    // Scoped to legacy_name only; legacy_ICN list stays untouched
+    h = startHarness();
+    routePage(emptyBody());
+    await run({ query: 'legacy_ICN:"Tokyo U." or legacy_ICN:"CERN"' });
+    expect(params()?.get('q')).toBe('legacy_ICN:"Tokyo U." or legacy_ICN:"CERN"');
+
+    // Free text with `or` stays untouched
+    h = startHarness();
+    routePage(emptyBody());
+    await run({ query: 'Detector or Collider' });
+    expect(params()?.get('q')).toBe('Detector or Collider');
+  });
+
+  it('suppresses the missing-entry notice when hasMore is true or page > 1', async () => {
+    routePage(
+      experimentPage([experimentMetadata({ control_number: 1346343, legacy_name: 'DUNE' })], {
+        next: true,
+        total: 2,
+      }),
+    );
+    const paged = structured<Output>(
+      await run({ query: 'legacy_name:"CERN-LHC-ATLAS" OR legacy_name:"DUNE"', limit: 1 }),
+    );
+    expect(paged.notice).toBe('More results: request page 2 with limit 1.');
+
+    h = startHarness();
+    routePage(
+      experimentPage([experimentMetadata({ control_number: 1346343, legacy_name: 'DUNE' })], {
+        total: 2,
+      }),
+    );
+    const page2 = structured<Output>(
+      await run({ query: 'legacy_name:"CERN-LHC-ATLAS" OR legacy_name:"DUNE"', page: 2 }),
+    );
+    expect(page2.notice).toBeUndefined();
+  });
 });
 
 describe('declared error contracts', () => {
@@ -306,6 +423,15 @@ describe('next-step descriptions', () => {
     expect(description).toContain('affid:N');
     expect(description).toContain('cern_inspire_search_literature');
     expect(description).toContain('cern_inspire_get_citation_summary');
+  });
+
+  it('documents multi-entry OR exact lists and accent folding in descriptions', () => {
+    expect(searchExperimentsTool.description).toContain('legacy_name:"NAME"');
+    expect(searchExperimentsTool.description).toContain('OR');
+    expect(searchExperimentsTool.description).toContain('ASCII');
+    expect(searchExperimentsTool.description).toContain('accented');
+    expect(searchExperimentsTool.input.shape.query.description).toContain('legacy_name:"NAME"');
+    expect(searchExperimentsTool.input.shape.query.description).toContain('OR');
   });
 
   it('describes numberOfPapers as a stored count that can differ from the literatureQuery match, either way', () => {

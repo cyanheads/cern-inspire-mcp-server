@@ -8,7 +8,9 @@ import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   arxivVersionNotice,
+  curlyQuoteNotice,
   hasEmptyQueryField,
+  normalizeQueryQuotes,
   unversionArxivIds,
 } from '@/mcp-server/tools/inputs.js';
 import { measureGrowth } from '../fixtures/measure-growth.js';
@@ -20,6 +22,8 @@ describe('hasEmptyQueryField', () => {
     "a:''",
     'a: " "',
     'a:("")',
+    '(a:"")',
+    "(a:'')",
     'a: not ""',
     'a:(((not "\n\t ")))',
     '(a:)',
@@ -33,6 +37,19 @@ describe('hasEmptyQueryField', () => {
     'refersto:',
     'date-earliest:',
     't:/foo a: or bar/ and a:',
+    'a \'t Hooft and t:""',
+    'a D\'Hoker and t:""',
+    't Newton\'s and a:""',
+    'a \'t Hooft and a D\'Hoker and t:""',
+    't \'unclosed and t:""',
+    "t:''",
+    "a:('')",
+    "a: ' '",
+    'a \'t Hooft and t:"" and t Higgs\'',
+    'a \'t Hooft and t:"a \' b" and t:""',
+    "a 't Hooft and a: and t Higgs'",
+    'a \'t Hooft and (a:"") and t Higgs\'',
+    'a \'t Hooft t:"" and t Higgs\'',
   ])('recognizes an empty clause in %s', (query) => expect(hasEmptyQueryField(query)).toBe(true));
   it.each([
     'a: Witten',
@@ -63,6 +80,19 @@ describe('hasEmptyQueryField', () => {
     'citedby:recid:1124337',
     'a:((((not Witten))))',
     't:"unclosed a:',
+    "t 'higgs boson'",
+    "t:'higgs boson'",
+    "(t 'higgs boson')",
+    "a:('t Hooft')",
+    "a 't Hooft and t 'higgs boson'",
+    't:"it\'s fine"',
+    "t:/a'b/",
+    "refersto:'tHooft:1973jz",
+    "t Schrodinger's cat",
+    "t 'black holes and entropy'",
+    "t 'part 1: introduction'",
+    "t 'dark matter' and t:higgs",
+    "a 't Hooft and t Higgs'",
   ])('leaves legitimate or unrecognized syntax alone: %s', (query) =>
     expect(hasEmptyQueryField(query)).toBe(false),
   );
@@ -77,6 +107,13 @@ describe('hasEmptyQueryField', () => {
     'unclosed',
     'finalBreak',
     'breaks',
+    'leadingApostrophes',
+    'escapedSingleQuote',
+    'apostropheBooleanTail',
+    'apostropheDoubleQuote',
+    'apostropheTexkey',
+    'longLineBreak',
+    'crlfRuns',
   ] as const)(
     'bounds %s scanning over a 64x span using thread CPU',
     // Synchronous CPU timing: vitest cannot interrupt it, so its wall-clock timeout guards nothing.
@@ -93,9 +130,20 @@ describe('hasEmptyQueryField', () => {
           unclosed: 'a:"',
           finalBreak: ' ',
           breaks: 'a:"\n " ',
+          leadingApostrophes: "'t ",
+          escapedSingleQuote: "a:'\\' ",
+          apostropheBooleanTail: "'t Hooft and ",
+          apostropheDoubleQuote: '\'t Hooft and t:"a \' b" ',
+          apostropheTexkey: "'tHooft:1973jz ",
+          longLineBreak: '§1 x',
+          crlfRuns: '  \r\n',
         }[shape];
         const text = unit.repeat(Math.ceil(size / unit.length));
-        return shape === 'finalBreak' ? `a:"${text}\n"` : text;
+        if (shape === 'finalBreak') return `a:"${text}\n"`;
+        if (shape === 'apostropheBooleanTail') return `${text}Higgs'`;
+        if (shape === 'apostropheTexkey') return `${text}'`;
+        if (shape === 'longLineBreak') return `${text}\ny`;
+        return text;
       };
       for (const size of [10_000, 20_000, 40_000, 80_000, 160_000, 320_000]) {
         const growth = measureGrowth(
@@ -208,6 +256,37 @@ describe('unversionArxivIds', () => {
       'a Witten and (arxiv:1207.7214 or doi:10.1016/S0370-2693(98)00377-3)',
       [['arxiv:1207.7214v2', 'arxiv:1207.7214']],
     ],
+    // leading and mid-word apostrophes do not swallow trailing clauses
+    [
+      "a 't Hooft and arxiv:hep-th/9409089v2",
+      "a 't Hooft and arxiv:hep-th/9409089",
+      [['arxiv:hep-th/9409089v2', 'arxiv:hep-th/9409089']],
+    ],
+    [
+      "a D'Hoker and arxiv:1207.7214v2",
+      "a D'Hoker and arxiv:1207.7214",
+      [['arxiv:1207.7214v2', 'arxiv:1207.7214']],
+    ],
+    [
+      "t Schrodinger's cat and arxiv:1207.7214v2",
+      "t Schrodinger's cat and arxiv:1207.7214",
+      [['arxiv:1207.7214v2', 'arxiv:1207.7214']],
+    ],
+    [
+      "a 't Hooft and a D'Hoker and arxiv:1207.7214v2",
+      "a 't Hooft and a D'Hoker and arxiv:1207.7214",
+      [['arxiv:1207.7214v2', 'arxiv:1207.7214']],
+    ],
+    [
+      "t 'unclosed and arxiv:1207.7214v2",
+      "t 'unclosed and arxiv:1207.7214",
+      [['arxiv:1207.7214v2', 'arxiv:1207.7214']],
+    ],
+    [
+      "a 't Hooft and arxiv:1207.7214v2 and t Yang-Mills'",
+      "a 't Hooft and arxiv:1207.7214 and t Yang-Mills'",
+      [['arxiv:1207.7214v2', 'arxiv:1207.7214']],
+    ],
   ])('sends %j as %j', (query, sent, rewrites) => {
     expect(unversionArxivIds(query)).toEqual({
       query: sent,
@@ -233,6 +312,8 @@ describe('unversionArxivIds', () => {
     // quoted phrases and the values of other fields
     't "arxiv:1207.7214v2"',
     't:"x arxiv:1207.7214v2"',
+    "t 'arxiv:1207.7214v2'",
+    "t:'arxiv:1207.7214v2'",
     '"1207.7214v2"',
     "'1207.7214v2'",
     't 1207.7214v2',
@@ -318,6 +399,13 @@ describe('unversionArxivIds', () => {
     { shape: 'one long line ending in a break', unit: '§1 x', suffix: '\ny' },
     { shape: 'breaks throughout', unit: '  \r\n' },
     { shape: 'arxiv: before breaks', unit: 'arxiv:\r\n' },
+    { shape: 'repeated leading apostrophes', unit: "'t " },
+    { shape: 'escaped single-quote openers', unit: "a:'\\' " },
+    {
+      shape: 'apostrophe boolean chain with trailing possessive',
+      unit: "'t Hooft and ",
+      suffix: "Higgs'",
+    },
   ])(
     'bounds $shape over a 64x span using thread CPU',
     // Synchronous CPU timing: vitest cannot interrupt it, so its wall-clock timeout guards nothing.
@@ -355,6 +443,83 @@ describe('arxivVersionNotice', () => {
 
   it('echoes the clause through callerEcho, so it cannot open a link or tag', () => {
     const notice = arxivVersionNotice([{ written: '<b>[x](y)', sent: '<b>[x](y)' }]) ?? '';
+    expect(notice).not.toMatch(/<b>|\[x\]\(/);
+  });
+});
+
+describe('normalizeQueryQuotes', () => {
+  it.each([
+    ['t \u201chiggs boson\u201d', 't "higgs boson"'],
+    ['t \u201ehiggs boson\u201f', 't "higgs boson"'],
+    ['legacy_ICN:\u201cTokyo U.\u201d', 'legacy_ICN:"Tokyo U."'],
+    ['legacy_name:\u201cCERN-LHC-ATLAS\u201d', 'legacy_name:"CERN-LHC-ATLAS"'],
+    ['a:\u201c\u201d', 'a:""'],
+    ['arxiv:\u201c1207.7214v2\u201d', 'arxiv:"1207.7214v2"'],
+    ["a 't Hooft and t \u201chiggs boson\u201d", 'a \'t Hooft and t "higgs boson"'],
+    [
+      't "escaped \\" still \u201cquoted\u201d" and t \u201coutside\u201d',
+      't "escaped \\" still \u201cquoted\u201d" and t "outside"',
+    ],
+    [
+      't:/a\\/b \u201cregex\u201d/ and t \u201coutside\u201d',
+      't:/a\\/b \u201cregex\u201d/ and t "outside"',
+    ],
+    ['hep-th/9711200 and t \u201chiggs\u201d', 'hep-th/9711200 and t "higgs"'],
+    ['https://example.org/x and t \u201chiggs\u201d', 'https://example.org/x and t "higgs"'],
+  ])('normalizes %j to %j', (input, expected) => {
+    expect(normalizeQueryQuotes(input)).toEqual({ query: expected, changed: true });
+  });
+
+  it.each([
+    't "higgs boson"',
+    't "literal \u201cquote\u201d"',
+    't:"unclosed \u201cquote\u201d',
+    't:/\u201cregex\u201d/',
+    't /\u201cregex\u201d/',
+    '/\u201cregex\u201d/',
+    't: /\u201cregex\u201d/',
+    'a \u2018t Hooft',
+    'a \u2019t Hooft',
+    't \u2018higgs boson\u2019',
+    't higgs\u2013boson',
+    '',
+  ])('leaves %j untouched with changed: false', (input) => {
+    expect(normalizeQueryQuotes(input)).toEqual({ query: input, changed: false });
+  });
+
+  it.for([
+    { shape: 'repeated curly openers with no closer', unit: '\u201c' },
+    { shape: 'repeated straight quote openers', unit: 't:"' },
+    { shape: 'repeated regex openers', unit: 't:/' },
+    { shape: 'nested parentheses and curly quotes', unit: '(\u201cx ' },
+    { shape: 'overlapping colon-slash prefixes', unit: 't:t:/' },
+    { shape: 'unclosed double quote plus long run', unit: '\u201cx', prefix: 't:"' },
+    { shape: 'unclosed regex plus long run', unit: '\u201cx', prefix: 't:/' },
+    { shape: 'one long line ending in a break', unit: '§1 x', suffix: '\ny' },
+    { shape: 'breaks throughout', unit: '  \r\n' },
+  ])(
+    'bounds $shape over a 64x span using thread CPU',
+    // Synchronous CPU timing: vitest cannot interrupt it, so its wall-clock timeout guards nothing.
+    { timeout: 0 },
+    ({ unit, prefix = '', suffix = '' }) => {
+      const input = (size: number) =>
+        `${prefix}${unit.repeat(Math.ceil(size / unit.length))}${suffix}`;
+      for (const size of [10_000, 20_000, 40_000, 80_000, 160_000, 320_000]) {
+        const growth = measureGrowth(
+          normalizeQueryQuotes,
+          { small: input(5_000), large: input(size) },
+          { maxLargeMs: 100, maxRatio: 256 },
+        );
+        expect(growth.withinLimits, `${size}: ${growth.summary}`).toBe(true);
+      }
+    },
+  );
+});
+
+describe('curlyQuoteNotice', () => {
+  it('echoes the sent query through callerEcho so it cannot open a link or tag', () => {
+    const notice = curlyQuoteNotice('t "higgs*" <b>[x](y)');
+    expect(notice).toContain('t "higgs*"');
     expect(notice).not.toMatch(/<b>|\[x\]\(/);
   });
 });

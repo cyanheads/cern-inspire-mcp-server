@@ -93,7 +93,7 @@ const errors = searchInstitutionsTool.errors ?? [];
 const hint = (reason: string) => errors.find((e) => e.reason === reason)?.recovery;
 
 const ZERO_HIT_ADVICE =
-  'Try fewer name words or the city; legacy_ICN:"NAME" matches one recorded name exactly, case and punctuation included, using authors[].affiliations[].name or supervisors[].affiliations[].name from cern_inspire_get_paper. Pass the affiliation\'s recid directly when available.';
+  'Try fewer name words, the city, or the accented spelling if you searched in ASCII; legacy_ICN:"NAME" matches recorded names exactly, case and punctuation included (join several with OR), using authors[].affiliations[].name or supervisors[].affiliations[].name from cern_inspire_get_paper. Pass affiliation recids directly when available.';
 
 const recidMiss = (recid: string) =>
   `No INSPIRE institution record has recid ${recid}; search by name words or by legacy_ICN:"NAME" instead.`;
@@ -185,21 +185,21 @@ describe('input', () => {
     expect(structured<Output>(result)).toMatchObject({ cap: 25, page: 1 });
   });
 
-  it('trims the query before sending it, and accepts exactly 200 characters', async () => {
+  it('trims the query before sending it, and accepts exactly 1000 characters', async () => {
     routePage();
 
     await run({ query: '   University of Tokyo  ' });
-    await run({ query: 'x'.repeat(200) });
+    await run({ query: 'x'.repeat(1000) });
 
     expect(params()?.get('q')).toBe('University of Tokyo');
-    expect(h.requests[1]?.params.get('q')).toHaveLength(200);
+    expect(h.requests[1]?.params.get('q')).toHaveLength(1000);
   });
 
   it.each<[string, Record<string, unknown>]>([
     ['a missing query', {}],
     ['an empty query', { query: '' }],
     ['a whitespace-only query', { query: '   \t ' }],
-    ['a query over 200 characters', { query: 'x'.repeat(201) }],
+    ['a query over 1000 characters', { query: 'x'.repeat(1001) }],
     ['a boolean query', { query: true }],
     ['limit 0', { query: 'Tokyo', limit: 0 }],
     ['a negative limit', { query: 'Tokyo', limit: -1 }],
@@ -261,6 +261,19 @@ describe('query routing', () => {
     expect(out.notice).toBeUndefined();
   });
 
+  it('normalizes curly double quotes in legacy_ICN queries with a notice on both surfaces', async () => {
+    routePage(institutionPage([INSTITUTIONS.tokyo]));
+
+    const result = await run({ query: 'legacy_ICN:\u201cTokyo U.\u201d' });
+
+    const out = structured<Output>(result);
+    expect(params()?.get('q')).toBe('legacy_ICN:"Tokyo U."');
+    expect(out.notice).toContain('Curly double quotes');
+    expect(out.notice).toContain('legacy_ICN:"Tokyo U."');
+    expect(fullText(result)).toContain('Curly double quotes');
+    expect(fullText(result)).toContain('legacy_ICN:"Tokyo U."');
+  });
+
   it('answers a recid with that record, and an unknown recid with no rows and the recid notice', async () => {
     routePage(institutionPage([INSTITUTIONS.uwPhysics]));
     const found = structured<Output>(await run({ query: '903338' }));
@@ -273,6 +286,220 @@ describe('query routing', () => {
     expect(missing.institutions).toEqual([]);
     expect(missing.notice).toBe(recidMiss('987654321'));
     expect(params()?.get('q')).toBe('control_number:987654321');
+  });
+
+  it('folds accented Latin free text into (orig) OR (folded) in one request with a notice on both surfaces', async () => {
+    // Captured shape from issue-43/captures/diyarbakir-or.json
+    routePage(
+      institutionPage([
+        {
+          control_number: 904341,
+          legacy_ICN: 'Dicle U.',
+          institution_type: ['University'],
+          addresses: [{ cities: ['Diyarbakir'], country_code: 'TR' }],
+          number_of_papers: 46,
+        },
+        {
+          control_number: 1415163,
+          legacy_ICN: 'Mus Alparslan U.',
+          institution_hierarchy: [{ name: 'Mus Alparslan University' }],
+          institution_type: ['University'],
+          addresses: [{ cities: ['Mus'], country_code: 'TR' }],
+          number_of_papers: 8,
+        },
+      ]),
+    );
+
+    const result = await run({ query: 'Diyarbakır' });
+
+    const out = structured<Output>(result);
+    expect(h.requests).toHaveLength(1);
+    expect(params()?.get('q')).toBe('(Diyarbakır) OR (Diyarbakir)');
+    expect(out.institutions.map((i) => i.recid)).toEqual(['904341', '1415163']);
+    expect(out.notice).toContain('Diyarbakir');
+    expect(fullText(result)).toContain('Diyarbakir');
+  });
+
+  it('escapes folded query text through callerEcho() in the fold notice', async () => {
+    routePage(pageOf(1));
+
+    const result = await run({ query: 'São [x](evil) <b>' });
+
+    const out = structured<Output>(result);
+    expect(out.notice).toContain('Sao \\[x\\](evil) &lt;b>');
+    expect(fullText(result)).not.toContain('[x](');
+  });
+
+  it('does not fold non-Latin queries, quoted strings (after curly quote normalization), field clauses, or unbalanced parens', async () => {
+    routePage(pageOf(1));
+
+    for (const query of [
+      'Москва',
+      'Ёлка',
+      'Κρήτη',
+      '東京',
+      '한글',
+      '“São Paulo”',
+      'legacy_ICN:"São Paulo U."',
+      'São Paulo )',
+    ]) {
+      h = startHarness();
+      routePage(pageOf(1));
+      const result = await run({ query });
+      const out = structured<Output>(result);
+      expect(params()?.get('q')).not.toContain(' OR ');
+      if (query !== '“São Paulo”') {
+        expect(out.notice).toBeUndefined();
+      } else {
+        expect(out.notice).toContain('Curly double quotes');
+        expect(out.notice).not.toContain('Sao Paulo');
+      }
+    }
+  });
+
+  it('accepts a 1,000-char accented query and sends the ~2,009-char doubled query in one request', async () => {
+    routePage(pageOf(1));
+    const longAccented = `${'a'.repeat(990)} São Paulo`;
+    expect(longAccented).toHaveLength(1000);
+
+    const result = await run({ query: longAccented });
+
+    expect(result.isError).toBeFalsy();
+    expect(h.requests).toHaveLength(1);
+    const sent = params()?.get('q') ?? '';
+    expect(sent).toBe(`(${longAccented}) OR (${'a'.repeat(990)} Sao Paulo)`);
+    expect(sent.length).toBeGreaterThan(2000);
+  });
+
+  it('rewrites a multi-entry exact legacy_ICN/recid list with upper-case OR and returns all matches with no notice', async () => {
+    // Captured order from issue-44/captures/inst-multi-icn.json (non-input order)
+    routePage(
+      institutionPage([
+        institutionMetadata({ control_number: 903186, legacy_ICN: 'Sao Paulo U.' }),
+        INSTITUTIONS.tokyo,
+        institutionMetadata({ control_number: 902725, legacy_ICN: 'CERN' }),
+      ]),
+    );
+
+    const result = await run({
+      query: 'legacy_ICN:"Tokyo U." or legacy_ICN:"CERN" Or 903186',
+    });
+
+    const out = structured<Output>(result);
+    expect(h.requests).toHaveLength(1);
+    expect(params()?.get('q')).toBe(
+      'legacy_ICN:"Tokyo U." OR legacy_ICN:"CERN" OR control_number:903186',
+    );
+    expect(out.institutions.map((i) => i.recid)).toEqual(['903186', '903273', '902725']);
+    expect(out.notice).toBeUndefined();
+  });
+
+  it('strips leading zeros on recids in multi-entry exact lists so returned records match without false misses', async () => {
+    routePage(
+      institutionPage([
+        INSTITUTIONS.tokyo,
+        institutionMetadata({ control_number: 902725, legacy_ICN: 'CERN' }),
+      ]),
+    );
+
+    const result = await run({
+      query: 'legacy_ICN:"Tokyo U." or 000902725 or control_number:000902725',
+    });
+
+    const out = structured<Output>(result);
+    expect(params()?.get('q')).toBe(
+      'legacy_ICN:"Tokyo U." OR control_number:902725 OR control_number:902725',
+    );
+    expect(out.notice).toBeUndefined();
+  });
+
+  it('straightens curly double quotes before parsing an exact list, and leaves free text with or untouched', async () => {
+    routePage(
+      institutionPage([
+        INSTITUTIONS.tokyo,
+        institutionMetadata({ control_number: 902725, legacy_ICN: 'CERN' }),
+      ]),
+    );
+
+    const exact = await run({
+      query: 'legacy_ICN:\u201cTokyo U.\u201d or legacy_ICN:\u201cCERN\u201d',
+    });
+    expect(params()?.get('q')).toBe('legacy_ICN:"Tokyo U." OR legacy_ICN:"CERN"');
+    expect(structured<Output>(exact).notice).toContain('Curly double quotes');
+
+    h = startHarness();
+    routePage(emptyBody());
+    await run({ query: 'University of York or Leeds' });
+    expect(params()?.get('q')).toBe('University of York or Leeds');
+
+    h = startHarness();
+    routePage(emptyBody());
+    await run({ query: 'legacy_name:"CERN-LHC-ATLAS" or legacy_name:"DUNE"' });
+    expect(params()?.get('q')).toBe('legacy_name:"CERN-LHC-ATLAS" or legacy_name:"DUNE"');
+  });
+
+  it('emits a case-sensitive, deduplicated missing-entry notice on page 1 when hasMore is false and shown > 0', async () => {
+    routePage(
+      institutionPage([institutionMetadata({ control_number: 902725, legacy_ICN: 'CERN' })]),
+    );
+
+    const result = await run({
+      query:
+        'legacy_ICN:"tokyo u." or legacy_ICN:"CERN" or 999999999 or legacy_ICN:"tokyo u." or control_number:999999999 or legacy_ICN:"[x](http://evil) <b>"',
+    });
+
+    const out = structured<Output>(result);
+    expect(out.notice).toContain('legacy_ICN:"tokyo u."');
+    expect(out.notice).toContain('999999999');
+    expect(out.notice).toContain('legacy_ICN:"\\[x\\](http://evil) &lt;b>"');
+    expect(out.notice?.match(/tokyo u\./g)).toHaveLength(1);
+    expect(out.notice?.match(/999999999/g)).toHaveLength(1);
+    expect(fullText(result)).toContain('legacy_ICN:"tokyo u."');
+    expect(fullText(result)).toContain('999999999');
+    expect(fullText(result)).not.toContain('[x](');
+  });
+
+  it('suppresses the missing-entry notice when hasMore is true, on page > 1, or on 0 hits', async () => {
+    // hasMore: true (limit 1 on a 3-match list)
+    routePage(
+      institutionPage(
+        [institutionMetadata({ control_number: 903186, legacy_ICN: 'Sao Paulo U.' })],
+        {
+          next: true,
+          total: 3,
+        },
+      ),
+    );
+    const paged = structured<Output>(
+      await run({
+        query: 'legacy_ICN:"Tokyo U." OR legacy_ICN:"CERN" OR legacy_ICN:"Sao Paulo U."',
+        limit: 1,
+      }),
+    );
+    expect(paged.notice).toBe('More results: request page 2 with limit 1.');
+
+    // page > 1
+    h = startHarness();
+    routePage(
+      institutionPage([institutionMetadata({ control_number: 902725, legacy_ICN: 'CERN' })], {
+        total: 3,
+      }),
+    );
+    const page2 = structured<Output>(
+      await run({
+        query: 'legacy_ICN:"Tokyo U." OR legacy_ICN:"CERN" OR legacy_ICN:"Missing U."',
+        page: 2,
+      }),
+    );
+    expect(page2.notice).toBeUndefined();
+
+    // 0 hits -> zero-hit notice, not missing-entry notice
+    h = startHarness();
+    routePage(emptyBody());
+    const none = structured<Output>(
+      await run({ query: 'legacy_ICN:"Missing A" OR legacy_ICN:"Missing B"' }),
+    );
+    expect(none.notice).toContain('No INSPIRE institution matched');
   });
 });
 
@@ -317,12 +544,15 @@ describe('descriptions', () => {
     expect(description).toContain('legacy_ICN:"Tokyo U."');
   });
 
-  it('says legacy_ICN matches one name exactly, and that or-joined legacy_ICN clauses match nothing', () => {
+  it('documents multi-entry OR exact lists and accent folding in descriptions', () => {
     const query = searchInstitutionsTool.input.shape.query.description ?? '';
 
     expect(query).toContain('legacy_ICN:"NAME" (case-sensitive');
-    expect(query).toContain('legacy_ICN clauses joined with or match nothing');
+    expect(query).toContain('OR');
     expect(query).toContain('digits only');
+    expect(query).not.toContain('match nothing');
+    expect(searchInstitutionsTool.description).toContain('ASCII');
+    expect(searchInstitutionsTool.description).toContain('accented');
   });
 
   it('names the affid query, both tools that take it, and the or join in literatureQuery', () => {
@@ -603,7 +833,7 @@ describe('zero-hit notice', () => {
     expect(out.notice).toBe(
       `No INSPIRE institution matched "legacy_ICN:"tokyo u."". ${ZERO_HIT_ADVICE}`,
     );
-    expect(fullText(result)).toContain('legacy_ICN:"NAME" matches one recorded name exactly');
+    expect(fullText(result)).toContain('legacy_ICN:"NAME" matches recorded names exactly');
     expect(fullText(result)).not.toMatch(/<[A-Za-z]/);
   });
 

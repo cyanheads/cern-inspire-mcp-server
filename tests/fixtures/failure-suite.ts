@@ -49,6 +49,11 @@ export interface FailureSuiteOptions {
   path?: string;
   /** Runs the tool once on valid input. */
   run(options?: RunToolContractOptions): Promise<ToolResult>;
+  /**
+   * When set, HTTP 504 and a hanging attempt map to this declared non-retried
+   * contract reason instead of an unreasoned `Timeout` (e.g. `export_too_slow`).
+   */
+  timeoutReason?: string;
   /** Replies on the main route the tool must report as `upstream_unreadable`, each with a label. */
   unreadable: readonly (readonly [label: string, reply: () => Response])[];
 }
@@ -196,11 +201,19 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
       });
     }
 
-    it.each([
-      [500, JsonRpcErrorCode.ServiceUnavailable],
-      [503, JsonRpcErrorCode.ServiceUnavailable],
-      [504, JsonRpcErrorCode.Timeout],
-    ])(
+    const persistentStatuses: readonly (readonly [number, JsonRpcErrorCode])[] =
+      options.timeoutReason
+        ? [
+            [500, JsonRpcErrorCode.ServiceUnavailable],
+            [503, JsonRpcErrorCode.ServiceUnavailable],
+          ]
+        : [
+            [500, JsonRpcErrorCode.ServiceUnavailable],
+            [503, JsonRpcErrorCode.ServiceUnavailable],
+            [504, JsonRpcErrorCode.Timeout],
+          ];
+
+    it.each(persistentStatuses)(
       'reports a persistent HTTP %i with its classified code and no contract reason',
       async (status, code) => {
         options.install(h, new Response('upstream trouble', { status }));
@@ -212,6 +225,18 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
         expect(error.data?.status).toBe(status);
       },
     );
+
+    if (options.timeoutReason) {
+      const slowReason = options.timeoutReason;
+      it(`reports HTTP 504 as ${slowReason} without retrying`, async () => {
+        options.install(h, new Response('upstream trouble', { status: 504 }));
+
+        const error = expectDeclared(await run(), slowReason);
+
+        expect(error.data?.retryable).toBe(false);
+        expect(h.requests.filter(isAttempt)).toHaveLength(1);
+      });
+    }
 
     it('keeps an upstream error body off both client surfaces', async () => {
       options.install(h, new Response('upstream trouble', { status: 500 }));
@@ -246,15 +271,26 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
       expect(h.requests.length).toBeGreaterThanOrEqual(3);
     });
 
-    it('reports an upstream that never answers as Timeout inside the call budget', async () => {
-      h = startHarness({ fetch: hangingFetch() });
-      const started = Date.now();
+    it(
+      options.timeoutReason
+        ? `reports an upstream that never answers as ${options.timeoutReason} in one attempt`
+        : 'reports an upstream that never answers as Timeout inside the call budget',
+      async () => {
+        h = startHarness({ fetch: hangingFetch() });
+        const started = Date.now();
 
-      const error = errorEnvelope(await run());
+        const result = await run();
 
-      expect(error.code).toBe(JsonRpcErrorCode.Timeout);
-      expect(Date.now() - started).toBeLessThan(55_000);
-    });
+        if (options.timeoutReason) {
+          const error = expectDeclared(result, options.timeoutReason);
+          expect(error.data?.retryable).toBe(false);
+          expect(h.requests.filter(isAttempt)).toHaveLength(1);
+        } else {
+          expect(errorEnvelope(result).code).toBe(JsonRpcErrorCode.Timeout);
+        }
+        expect(Date.now() - started).toBeLessThan(55_000);
+      },
+    );
 
     it('reports a caller cancellation as RequestCancelled, without a request', async () => {
       const controller = new AbortController();

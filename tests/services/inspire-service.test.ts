@@ -12,6 +12,11 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, type MockContextLogger } from '@cyanheads/mcp-ts-core/testing';
 import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  BREAKDOWN_TIMEOUT_MS,
+  MAX_EXPORT_SIZE,
+  MAX_PAGE_SIZE,
+} from '@/services/inspire/inspire-service.js';
 import type {
   CitationExportParams,
   CitationSummaryParams,
@@ -25,6 +30,7 @@ import {
   authorPage,
   BIBTEX_ENTRIES,
   badRequestBody,
+  CAPTURED_BREAKDOWN,
   CAPTURED_SERIES,
   CONFERENCE_PAPERS,
   capturedResponse,
@@ -48,14 +54,17 @@ import {
   institutionPage,
   jsonResponse,
   LATEX_EU_ENTRIES,
+  literatureBreakdownBody,
   literatureMetadata,
   literaturePage,
   MALDACENA,
+  MATERIAL_PAPERS,
   mergedRecidResponse,
   notFoundBody,
   OR_LEFTOVER_BIBTEX,
   omit,
   pagedLiterature,
+  REFERENCE_PAPERS,
   rateLimitResponse,
   searchBody,
   sparseLiteratureMetadata,
@@ -106,13 +115,13 @@ const exportParams = (overrides: Partial<CitationExportParams> = {}): CitationEx
 const sortedNames = (index = 0) => [...(h.requests[index]?.names ?? [])].sort();
 
 const LITERATURE_FIELDS =
-  'control_number,titles.title,first_author.full_name,first_author.recid,author_count,collaborations.value,earliest_date,document_type,citation_count,citation_count_without_self_citations,arxiv_eprints,dois.value,publication_info,abstracts.value,abstracts.source';
+  'control_number,titles.title,first_author.full_name,first_author.recid,author_count,collaborations.value,earliest_date,document_type,citation_count,citation_count_without_self_citations,arxiv_eprints,dois.value,dois.material,publication_info,abstracts.value,abstracts.source,withdrawn';
 
 const DOSSIER_FIELDS =
-  'control_number,titles,abstracts,authors.full_name,authors.affiliations.value,authors.affiliations.record,authors.record,authors.ids,authors.inspire_roles,supervisors.full_name,supervisors.affiliations.value,supervisors.affiliations.record,supervisors.record,supervisors.ids,supervisors.inspire_roles,documents.url,documents.filename,documents.description,documents.material,documents.fulltext,documents.hidden,author_count,collaborations,accelerator_experiments,arxiv_eprints,dois,publication_info,thesis_info,report_numbers,keywords,inspire_categories,document_type,refereed,core,citeable,number_of_pages,earliest_date,preprint_date,imprints,citation_count,citation_count_without_self_citations,texkeys,urls,license';
+  'control_number,titles,abstracts,authors.full_name,authors.affiliations.value,authors.affiliations.record,authors.record,authors.ids,authors.inspire_roles,supervisors.full_name,supervisors.affiliations.value,supervisors.affiliations.record,supervisors.record,supervisors.ids,supervisors.inspire_roles,documents.url,documents.filename,documents.description,documents.material,documents.fulltext,documents.hidden,author_count,collaborations,accelerator_experiments,arxiv_eprints,dois,publication_info,thesis_info,report_numbers,keywords,inspire_categories,document_type,refereed,core,citeable,number_of_pages,earliest_date,preprint_date,imprints,citation_count,citation_count_without_self_citations,texkeys,urls,license,withdrawn,public_notes.value,public_notes.source,public_notes.hidden,related_records.record,related_records.relation';
 
 /** The resolve step asks for the recid and the identifiers it checks the hit against. */
-const RESOLVE_FIELDS = 'control_number,dois.value,arxiv_eprints.value';
+const RESOLVE_FIELDS = 'control_number,dois.value,arxiv_eprints.value,texkeys';
 
 describe('searchLiterature request', () => {
   it('sends page fields plus a parallel count for a later relevance search', async () => {
@@ -340,6 +349,277 @@ describe('searchLiterature result', () => {
   });
 });
 
+describe('getLiteratureBreakdown', () => {
+  it('sends GET /literature/facets with only q and facetParams, never facet_name, sort, page, size, or fields', async () => {
+    h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.affid903138_2026));
+
+    const breakdown = await h.service.getLiteratureBreakdown(
+      'affid:903138',
+      {
+        documentTypes: ['published', 'review'],
+        subjects: ['Theory-HEP'],
+        yearFrom: 2026,
+        yearTo: 2026,
+      },
+      h.call(),
+    );
+
+    expect(h.requests).toHaveLength(1);
+    const request = h.requests[0];
+    expect(request?.path).toBe('/api/literature/facets');
+    expect(sortedNames()).toEqual(['doc_type', 'doc_type', 'earliest_date', 'q', 'subject']);
+    expect(request?.params.get('q')).toBe('affid:903138');
+    expect(request?.params.getAll('doc_type')).toEqual(['published', 'review']);
+    expect(request?.params.getAll('subject')).toEqual(['Theory-HEP']);
+    expect(request?.params.get('earliest_date')).toBe('2026--2026');
+    expect(breakdown.totalPapers).toBe(161);
+    expect(breakdown.subjects[0]).toEqual({ value: 'Theory-HEP', papers: 108 });
+    expect(breakdown.years).toEqual([{ year: 2026, papers: 161 }]);
+    expect(breakdown).not.toHaveProperty('author');
+    expect(breakdown).not.toHaveProperty('author_count');
+    expect(breakdown).not.toHaveProperty('rpp');
+  });
+
+  it('parses earliest_date years from key_as_string ascending (never epoch-ms key) and drops malformed or sparse buckets', async () => {
+    h.route(
+      '/literature/facets',
+      jsonResponse({
+        hits: { total: { value: 42 } },
+        aggregations: {
+          earliest_date: {
+            buckets: [
+              { key_as_string: '2026', key: 1767225600000, doc_count: 10 },
+              { key_as_string: '1933', key: -1167609600000, doc_count: 2 },
+              { key_as_string: 'bad', key: 0, doc_count: 5 },
+              { key: 1577836800000, doc_count: 3 },
+            ],
+          },
+          doc_type: {
+            buckets: [
+              { key: 'article', doc_count: 40 },
+              { key: '', doc_count: 1 },
+              { key: 'published', doc_count: 12 },
+            ],
+          },
+          author: { buckets: [{ key: '1_Someone', doc_count: 5 }] },
+          author_count: { buckets: [{ key: 'Single author', doc_count: 10 }] },
+          rpp: { buckets: [{ key: 'Exclude RPP', doc_count: 42 }] },
+        },
+      }),
+    );
+
+    const breakdown = await h.service.getLiteratureBreakdown('t x', {}, h.call());
+
+    expect(breakdown).toEqual({
+      totalPapers: 42,
+      documentTypes: [
+        { value: 'article', papers: 40 },
+        { value: 'published', papers: 12 },
+      ],
+      subjects: [],
+      years: [
+        { year: 1933, papers: 2 },
+        { year: 2026, papers: 10 },
+      ],
+      collaborations: [],
+      arxivCategories: [],
+    });
+  });
+
+  it('runs a single attempt without retrying on 503 or unreadable HTML and times out at 10 s', async () => {
+    h.route('/literature/facets', new Response('down', { status: 503 }));
+    const err503 = await settleWithFakeTimers(() =>
+      h.service.getLiteratureBreakdown('t x', {}, h.call()),
+    );
+    expect(err503.ok).toBe(false);
+    expect(h.requests).toHaveLength(1);
+
+    h.dispose();
+    h = createServiceHarness();
+    h.route('/literature/facets', htmlResponse());
+    const errHtml = await settleWithFakeTimers(() =>
+      h.service.getLiteratureBreakdown('t x', {}, h.call()),
+    );
+    expect(!errHtml.ok && errHtml.error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'upstream_unreadable' },
+    });
+    expect(h.requests).toHaveLength(1);
+
+    h.dispose();
+    h = createServiceHarness({ fetch: hangingFetch() });
+    vi.useFakeTimers();
+    try {
+      const started = Date.now();
+      const outcome = capture(h.service.getLiteratureBreakdown('t x', {}, h.call()));
+      await vi.advanceTimersByTimeAsync(BREAKDOWN_TIMEOUT_MS);
+      const settled = await outcome;
+      expect(!settled.ok && settled.error).toMatchObject({ code: JsonRpcErrorCode.Timeout });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(BREAKDOWN_TIMEOUT_MS);
+      expect(Date.now() - started).toBeLessThan(BREAKDOWN_TIMEOUT_MS + 100);
+      expect(h.requests).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps in-flight breakdowns at 2 behind optionalFacetGate so required searches keep pacer slots', async () => {
+    const breakdowns: (() => void)[] = [];
+    const searches: (() => void)[] = [];
+    const waiters: (() => void)[] = [];
+    const notify = () => {
+      for (const wake of waiters.splice(0)) wake();
+    };
+    const waitFor = (predicate: () => boolean) =>
+      predicate()
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            const check = () => {
+              if (predicate()) resolve();
+              else waiters.push(check);
+            };
+            waiters.push(check);
+          });
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+    const hold = (
+      queue: (() => void)[],
+      body: () => Response | Promise<Response>,
+      signal?: AbortSignal | null,
+    ) =>
+      new Promise<Response>((resolve, reject) => {
+        queue.push(() => resolve(body()));
+        notify();
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+
+    h.dispose();
+    h = createServiceHarness({
+      pacer: createPacer({ name: 'test', maxConcurrent: 4 }),
+      fetch: (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.pathname === '/api/literature/facets') {
+          return hold(breakdowns, () => jsonResponse(literatureBreakdownBody()), init?.signal);
+        }
+        return hold(searches, () => jsonResponse(literaturePage()), init?.signal);
+      },
+    });
+
+    const facetRequests = () => h.requests.filter((r) => r.path === '/api/literature/facets');
+    const searchRequests = () => h.requests.filter((r) => r.path === '/api/literature');
+
+    const pendingBreakdowns = [1, 2, 3].map(() =>
+      h.service.getLiteratureBreakdown('affid:903138', {}, h.call()),
+    );
+    await waitFor(() => breakdowns.length === 2);
+    await flushMicrotasks();
+    expect(facetRequests()).toHaveLength(2);
+
+    const pendingSearches = [1, 2].map(() => h.service.searchLiterature(searchParams(), h.call()));
+    await waitFor(() => searches.length === 2);
+    expect(searchRequests()).toHaveLength(2);
+    for (const release of searches.splice(0)) release();
+    await expect(Promise.all(pendingSearches)).resolves.toHaveLength(2);
+    expect(facetRequests()).toHaveLength(2);
+
+    breakdowns.shift()?.();
+    await waitFor(() => facetRequests().length === 3);
+    for (const release of breakdowns.splice(0)) release();
+    const results = await Promise.all(pendingBreakdowns);
+    expect(results.map((r) => r.totalPapers)).toEqual([161, 161, 161]);
+  });
+
+  it('shares one 2-slot optionalFacetGate across citations-by-year and getLiteratureBreakdown so mixed optional traffic never starves required calls', async () => {
+    const optionalQueue: (() => void)[] = [];
+    const searches: (() => void)[] = [];
+    const waiters: (() => void)[] = [];
+    const notify = () => {
+      for (const wake of waiters.splice(0)) wake();
+    };
+    const waitFor = (predicate: () => boolean) =>
+      predicate()
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            const check = () => {
+              if (predicate()) resolve();
+              else waiters.push(check);
+            };
+            waiters.push(check);
+          });
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+    const hold = (
+      queue: (() => void)[],
+      body: () => Response | Promise<Response>,
+      signal?: AbortSignal | null,
+    ) =>
+      new Promise<Response>((resolve, reject) => {
+        queue.push(() => resolve(body()));
+        notify();
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+
+    const summaryResponder = facetResponder();
+    h.dispose();
+    h = createServiceHarness({
+      pacer: createPacer({ name: 'test', maxConcurrent: 4 }),
+      fetch: (input, init) => {
+        const request = new Request(input instanceof Request ? input.url : String(input));
+        const url = new URL(request.url);
+        if (url.pathname === '/api/literature') {
+          return hold(searches, () => jsonResponse(literaturePage()), init?.signal);
+        }
+        const facetName = url.searchParams.get('facet_name');
+        if (facetName === 'citation-summary') {
+          return Promise.resolve(summaryResponder(request));
+        }
+        if (facetName === 'citations-by-year') {
+          return hold(optionalQueue, () => summaryResponder(request), init?.signal);
+        }
+        return hold(optionalQueue, () => jsonResponse(literatureBreakdownBody()), init?.signal);
+      },
+    });
+
+    const optionalRequests = () =>
+      h.requests.filter(
+        (r) =>
+          r.path === '/api/literature/facets' && r.params.get('facet_name') !== 'citation-summary',
+      );
+    const searchRequests = () => h.requests.filter((r) => r.path === '/api/literature');
+
+    const series1 = h.service.getCitationSummary(
+      { query: 'affid:902725', excludeSelfCitations: false },
+      h.call(),
+    );
+    const breakdown1 = h.service.getLiteratureBreakdown('affid:903138', {}, h.call());
+    const series2 = h.service.getCitationSummary(
+      { query: 'affid:902725', excludeSelfCitations: false },
+      h.call(),
+    );
+    const breakdown2 = h.service.getLiteratureBreakdown('affid:903138', {}, h.call());
+
+    await waitFor(() => optionalQueue.length === 2);
+    await flushMicrotasks();
+    expect(optionalRequests()).toHaveLength(2);
+
+    const required = [1, 2].map(() => h.service.searchLiterature(searchParams(), h.call()));
+    await waitFor(() => searches.length === 2);
+    expect(searchRequests()).toHaveLength(2);
+    for (const release of searches.splice(0)) release();
+    await expect(Promise.all(required)).resolves.toHaveLength(2);
+    expect(optionalRequests()).toHaveLength(2);
+
+    optionalQueue.shift()?.();
+    await waitFor(() => optionalRequests().length === 3);
+    optionalQueue.shift()?.();
+    await waitFor(() => optionalRequests().length === 4);
+    for (const release of optionalQueue.splice(0)) release();
+    await expect(Promise.all([series1, breakdown1, series2, breakdown2])).resolves.toHaveLength(4);
+  });
+});
+
 describe('resolvePaper', () => {
   it.each([
     ['451647', '451647'],
@@ -396,6 +676,138 @@ describe('resolvePaper', () => {
     h.route('/literature', jsonResponse(emptyBody()));
 
     await expect(h.service.resolvePaper('1207.0000', h.call())).resolves.toBeUndefined();
+  });
+
+  it.each([
+    '10.48550/arXiv.1207.7214',
+    '10.48550/arXiv.1207.7214v2',
+    'https://doi.org/10.48550/arXiv.1207.7214',
+  ])(
+    'falls back to arxiv: for %j when the doi: lookup returns an unprojected reference-fallback hit lacking the DOI',
+    async (input) => {
+      h.route('/literature', (request) => {
+        const q = new URL(request.url).searchParams.get('q');
+        if (q?.startsWith('doi:')) {
+          return jsonResponse(
+            literaturePage([
+              literatureMetadata({
+                control_number: Number(HIGGS.recid),
+                dois: [{ value: HIGGS.doi }],
+                arxiv_eprints: [{ value: HIGGS.arxiv }],
+              }),
+            ]),
+          );
+        }
+        if (q === 'arxiv:1207.7214') {
+          return jsonResponse(literaturePage([carrier('1207.7214')]));
+        }
+        return jsonResponse(emptyBody());
+      });
+
+      await expect(h.service.resolvePaper(input, h.call())).resolves.toEqual({
+        recid: HIGGS.recid,
+        resolvedAs: 'arxiv',
+      });
+      expect(h.requests.map((r) => r.params.get('q'))).toEqual([
+        `doi:${input.replace(/^https:\/\/doi\.org\//i, '')}`,
+        'arxiv:1207.7214',
+      ]);
+    },
+  );
+
+  it('resolves a record carrying a 10.48550/arXiv DOI in metadata.dois on the first request without falling back', async () => {
+    h.route(
+      '/literature',
+      jsonResponse(
+        literaturePage([
+          literatureMetadata({
+            control_number: 2687702,
+            dois: [{ value: '10.48550/arxiv.2202.14015' }],
+            arxiv_eprints: [],
+          }),
+        ]),
+      ),
+    );
+
+    await expect(h.service.resolvePaper('10.48550/arxiv.2202.14015', h.call())).resolves.toEqual({
+      recid: '2687702',
+      resolvedAs: 'doi',
+    });
+    expect(h.requests.map((r) => r.params.get('q'))).toEqual(['doi:10.48550/arxiv.2202.14015']);
+  });
+
+  it('returns undefined in 2 requests for a fabricated 10.48550/arXiv DOI and in 1 request for a normal DOI', async () => {
+    h.route('/literature', jsonResponse(emptyBody()));
+
+    await expect(
+      h.service.resolvePaper('10.48550/arXiv.9999.99999', h.call()),
+    ).resolves.toBeUndefined();
+    expect(h.requests.map((r) => r.params.get('q'))).toEqual([
+      'doi:10.48550/arXiv.9999.99999',
+      'arxiv:9999.99999',
+    ]);
+
+    await expect(
+      h.service.resolvePaper('10.1016/j.physletb.9999.99.999', h.call()),
+    ).resolves.toBeUndefined();
+    expect(h.requests.map((r) => r.params.get('q'))).toHaveLength(3);
+  });
+
+  it.each([
+    ['429', () => new Response('slow down', { status: 429, headers: { 'Retry-After': '5' } })],
+    ['500', () => new Response('boom', { status: 500 })],
+    ['502', () => new Response('bad gateway', { status: 502 })],
+    ['503', () => new Response('unavailable', { status: 503 })],
+    ['401', () => jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 })],
+    ['404', () => new Response('not found', { status: 404 })],
+  ])(
+    'rethrows %s from the initial doi:10.48550/arXiv.* lookup without falling back to arxiv:',
+    async (_label, reply) => {
+      h.route('/literature', reply);
+
+      const resolvePaperOutcome = await settleWithFakeTimers(() =>
+        h.service.resolvePaper('10.48550/arXiv.1207.7214', h.call()),
+      );
+      expect(resolvePaperOutcome.ok).toBe(false);
+      expect(h.requests.some((r) => r.params.get('q')?.startsWith('arxiv:'))).toBe(false);
+      expect(h.requests.every((r) => r.params.get('q') === 'doi:10.48550/arXiv.1207.7214')).toBe(
+        true,
+      );
+
+      h.dispose();
+      h = createServiceHarness();
+      h.route('/literature', reply);
+
+      const resolveQueryOutcome = await settleWithFakeTimers(() =>
+        h.service.resolveQueryPaper('doi', '10.48550/arXiv.1207.7214', h.call()),
+      );
+      expect(resolveQueryOutcome.ok).toBe(false);
+      expect(h.requests.some((r) => r.params.get('q')?.startsWith('arxiv:'))).toBe(false);
+      expect(h.requests.every((r) => r.params.get('q') === 'doi:10.48550/arXiv.1207.7214')).toBe(
+        true,
+      );
+    },
+  );
+
+  it('rethrows caller abort on the initial doi:10.48550/arXiv.* lookup without falling back to arxiv:', async () => {
+    for (const runLookup of [
+      (call: ReturnType<typeof h.call>) => h.service.resolvePaper('10.48550/arXiv.1207.7214', call),
+      (call: ReturnType<typeof h.call>) =>
+        h.service.resolveQueryPaper('doi', '10.48550/arXiv.1207.7214', call),
+    ]) {
+      h.dispose();
+      const controller = new AbortController();
+      h = createServiceHarness({
+        fetch: async (_input, init) => {
+          controller.abort(new Error('caller cancelled'));
+          init?.signal?.throwIfAborted();
+          throw new Error('expected abort');
+        },
+      });
+      const ctx = createMockContext({ signal: controller.signal });
+      await expect(runLookup(h.service.beginCall(ctx))).rejects.toThrow();
+      expect(h.requests.map((r) => r.params.get('q'))).toEqual(['doi:10.48550/arXiv.1207.7214']);
+    }
   });
 
   it('takes the first hit and logs a warning when two records match', async () => {
@@ -482,6 +894,15 @@ describe('resolvePaper', () => {
     });
   });
 
+  it('still resolves an erratum DOI to the paper that carries it', async () => {
+    h.route('/literature', jsonResponse(literaturePage([MATERIAL_PAPERS.astrometry1466282])));
+
+    await expect(h.service.resolvePaper('10.1103/PhysRevD.94.029902', h.call())).resolves.toEqual({
+      recid: '1466282',
+      resolvedAs: 'doi',
+    });
+  });
+
   it.each([
     ['upper case', '10.1016/J.PHYSLETB.2012.08.020', `doi:10.1016/J.PHYSLETB.2012.08.020`],
     ['a closing parenthesis from prose', `${HIGGS.doi})`, `doi:${HIGGS.doi})`],
@@ -538,7 +959,70 @@ describe('resolvePaper', () => {
       expect(h.requests).toHaveLength(0);
     },
   );
+
+  it.each([
+    ['Maldacena:1997re', 'texkey "Maldacena:1997re"', MALDACENA.recid, ['Maldacena:1997re']],
+    ['texkey:Maldacena:1997re', 'texkey "Maldacena:1997re"', MALDACENA.recid, ['Maldacena:1997re']],
+    ['Aad:2012tfa', 'texkey "Aad:2012tfa"', HIGGS.recid, ['ATLAS:2012yve', 'Aad:2012tfa']],
+    ['de Wit:1984pk', 'texkey "de Wit:1984pk"', '202378', ['deWit:1984wbb', 'de Wit:1984pk']],
+    ['"de Wit:1984pk"', 'texkey "de Wit:1984pk"', '202378', ['deWit:1984wbb', 'de Wit:1984pk']],
+    ["'tHooft:1973jz", 'texkey "\'tHooft:1973jz"', '80491', ['tHooft:1973alw', "'tHooft:1973jz"]],
+  ])(
+    'looks texkey %j up as q=%s and verifies exact membership',
+    async (input, q, recid, texkeys) => {
+      h.route(
+        '/literature',
+        jsonResponse(
+          literaturePage([literatureMetadata({ control_number: Number(recid), texkeys })]),
+        ),
+      );
+
+      const resolved = await h.service.resolvePaper(input, h.call());
+
+      expect(resolved).toEqual({ recid, resolvedAs: 'texkey' });
+      expect(h.requests).toHaveLength(1);
+      expect(h.requests[0]?.params.get('q')).toBe(q);
+      expect(h.requests[0]?.params.get('fields')).toBe(RESOLVE_FIELDS);
+    },
+  );
+
+  it('rejects a case-mismatched or ambiguous texkey in resolvePaper and resolveQueryPaper', async () => {
+    h.route(
+      '/literature',
+      jsonResponse(
+        literaturePage([
+          literatureMetadata({ control_number: 451647, texkeys: ['Maldacena:1997re'] }),
+        ]),
+      ),
+    );
+    await expect(h.service.resolvePaper('maldacena:1997re', h.call())).resolves.toBeUndefined();
+    await expect(
+      h.service.resolveQueryPaper('texkey', 'maldacena:1997re', h.call()),
+    ).resolves.toBeUndefined();
+
+    h.dispose();
+    h = createServiceHarness();
+    h.route(
+      '/literature',
+      jsonResponse(
+        literaturePage([
+          literatureMetadata({ control_number: 111, texkeys: ['Maldacena:1997re'] }),
+          literatureMetadata({ control_number: 222, texkeys: ['Maldacena:1997re'] }),
+        ]),
+      ),
+    );
+    await expect(h.service.resolvePaper('Maldacena:1997re', h.call())).resolves.toBeUndefined();
+    await expect(
+      h.service.resolveQueryPaper('texkey', 'Maldacena:1997re', h.call()),
+    ).resolves.toBeUndefined();
+  });
 });
+
+const expectFound = (result: Awaited<ReturnType<typeof h.service.getPaper>>) => {
+  expect(result.kind).toBe('found');
+  if (result.kind !== 'found') throw new Error(`expected found, got ${result.kind}`);
+  return result;
+};
 
 describe('getPaper', () => {
   const routeRecord = (metadata = dossierMetadata(3)) =>
@@ -550,13 +1034,16 @@ describe('getPaper', () => {
     metadata.authors?.splice(1, 0, {});
     routeRecord(metadata);
     routeData();
-    const lookup = await h.service.getPaper(HIGGS.recid, 1, h.call(), { authorOffset: 1 });
+    const lookup = expectFound(
+      await h.service.getPaper(HIGGS.recid, 1, h.call(), { authorOffset: 1 }),
+    );
     expect(lookup).toMatchObject({
+      kind: 'found',
       authorsInRecord: 3,
       paper: { authorOffset: 1, nextAuthorOffset: 2, authorCount: 99 },
     });
-    expect(lookup?.paper.authors[0]?.name).toBe('Doe, Jane 2');
-    expect(lookup?.paper.authors[0]?.affiliations).toEqual([{ name: 'Example Institute' }]);
+    expect(lookup.paper.authors[0]?.name).toBe('Doe, Jane 2');
+    expect(lookup.paper.authors[0]?.affiliations).toEqual([{ name: 'Example Institute' }]);
     expect(h.requests).toHaveLength(2);
   });
 
@@ -564,9 +1051,9 @@ describe('getPaper', () => {
     routeRecord();
     routeData();
 
-    const lookup = await h.service.getPaper(HIGGS.recid, 25, h.call());
+    const lookup = expectFound(await h.service.getPaper(HIGGS.recid, 25, h.call()));
 
-    expect(lookup?.paper.resolvedAs).toBe('recid');
+    expect(lookup.paper.resolvedAs).toBe('recid');
     expect(h.requests.map((r) => r.path).sort()).toEqual(['/api/data', '/api/literature']);
     const record = h.requests.find((r) => r.path === '/api/literature');
     expect(record?.params.get('q')).toBe(`recid:${HIGGS.recid}`);
@@ -612,6 +1099,7 @@ describe('getPaper', () => {
     const lookup = await h.service.getPaper(String(THESES.master.control_number), 0, h.call());
 
     expect(lookup).toMatchObject({
+      kind: 'found',
       authorsInRecord: 1,
       paper: {
         authors: [],
@@ -637,27 +1125,29 @@ describe('getPaper', () => {
     routeRecord();
     routeData();
 
-    const lookup = await h.service.getPaper('arXiv:1207.7214', 25, h.call());
+    const lookup = expectFound(await h.service.getPaper('arXiv:1207.7214', 25, h.call()));
 
     expect(h.requests).toHaveLength(3);
     expect(h.requests[0]?.params.get('q')).toBe('arxiv:1207.7214');
-    expect(lookup?.paper.resolvedAs).toBe('arxiv');
-    expect(lookup?.paper.recid).toBe(HIGGS.recid);
+    expect(lookup.paper.resolvedAs).toBe('arxiv');
+    expect(lookup.paper.recid).toBe(HIGGS.recid);
   });
 
-  it('returns undefined without further requests when the identifier resolves to nothing', async () => {
+  it('returns missing without further requests when the identifier resolves to nothing', async () => {
     h.route('/literature', jsonResponse(emptyBody()));
 
-    await expect(h.service.getPaper(HIGGS.doi, 25, h.call())).resolves.toBeUndefined();
+    await expect(h.service.getPaper(HIGGS.doi, 25, h.call())).resolves.toEqual({ kind: 'missing' });
     expect(h.requests).toHaveLength(1);
   });
 
-  it('returns undefined when the record read comes back empty and INSPIRE has no such recid', async () => {
+  it('returns missing when the record read comes back empty and INSPIRE has no such recid', async () => {
     h.route('/literature', jsonResponse(emptyBody()));
     routeData();
     h.route(`/literature/${HIGGS.recid}`, jsonResponse(notFoundBody(), { status: 404 }));
 
-    await expect(h.service.getPaper(HIGGS.recid, 25, h.call())).resolves.toBeUndefined();
+    await expect(h.service.getPaper(HIGGS.recid, 25, h.call())).resolves.toEqual({
+      kind: 'missing',
+    });
     expect(h.requests.map((r) => r.path).sort()).toEqual([
       '/api/data',
       '/api/literature',
@@ -665,11 +1155,13 @@ describe('getPaper', () => {
     ]);
   });
 
-  it('returns undefined when the record hit carries no metadata, without asking where the recid went', async () => {
+  it('returns missing when the record hit carries no metadata, without asking where the recid went', async () => {
     h.route('/literature', jsonResponse(searchBody([hit(undefined, HIGGS.recid)])));
     routeData();
 
-    await expect(h.service.getPaper(HIGGS.recid, 25, h.call())).resolves.toBeUndefined();
+    await expect(h.service.getPaper(HIGGS.recid, 25, h.call())).resolves.toEqual({
+      kind: 'missing',
+    });
     expect(h.requests).toHaveLength(2);
   });
 
@@ -677,59 +1169,59 @@ describe('getPaper', () => {
     routeRecord(dossierMetadata(30));
     routeData();
 
-    const lookup = await h.service.getPaper(HIGGS.recid, 5, h.call());
+    const lookup = expectFound(await h.service.getPaper(HIGGS.recid, 5, h.call()));
 
-    expect(lookup?.paper.authors).toHaveLength(5);
-    expect(lookup?.paper.authors[0]).toEqual({
+    expect(lookup.paper.authors).toHaveLength(5);
+    expect(lookup.paper.authors[0]).toEqual({
       name: 'Doe, Jane 1',
       recid: '2000000',
       bai: 'Jane.Doe.1',
       affiliations: [{ name: 'Example Institute' }],
     });
-    expect(lookup?.authorsInRecord).toBe(30);
-    expect(lookup?.paper.authorCount).toBe(30);
+    expect(lookup.authorsInRecord).toBe(30);
+    expect(lookup.paper.authorCount).toBe(30);
   });
 
   it('returns no authors for maxAuthors 0 and every author when the cap exceeds the list', async () => {
     routeRecord(dossierMetadata(4));
     routeData();
-    const none = await h.service.getPaper(HIGGS.recid, 0, h.call());
+    const none = expectFound(await h.service.getPaper(HIGGS.recid, 0, h.call()));
     h.dispose();
 
     h = createServiceHarness();
     routeRecord(dossierMetadata(4));
     routeData();
-    const all = await h.service.getPaper(HIGGS.recid, 3_000, h.call());
+    const all = expectFound(await h.service.getPaper(HIGGS.recid, 3_000, h.call()));
 
-    expect(none?.paper.authors).toEqual([]);
-    expect(none?.authorsInRecord).toBe(4);
-    expect(all?.paper.authors).toHaveLength(4);
+    expect(none.paper.authors).toEqual([]);
+    expect(none.authorsInRecord).toBe(4);
+    expect(all.paper.authors).toHaveLength(4);
   });
 
   it('keeps upstream author_count when it differs from the downloaded list', async () => {
     routeRecord(dossierMetadata(3, { author_count: 2932 }));
     routeData();
 
-    const lookup = await h.service.getPaper(HIGGS.recid, 25, h.call());
+    const lookup = expectFound(await h.service.getPaper(HIGGS.recid, 25, h.call()));
 
-    expect(lookup?.paper.authorCount).toBe(2932);
-    expect(lookup?.authorsInRecord).toBe(3);
+    expect(lookup.paper.authorCount).toBe(2932);
+    expect(lookup.authorsInRecord).toBe(3);
   });
 
   it('falls back to the downloaded length when author_count is absent', async () => {
     routeRecord(omit(dossierMetadata(3), 'author_count'));
     routeData();
 
-    const lookup = await h.service.getPaper(HIGGS.recid, 2, h.call());
+    const lookup = expectFound(await h.service.getPaper(HIGGS.recid, 2, h.call()));
 
-    expect(lookup?.paper.authorCount).toBe(3);
+    expect(lookup.paper.authorCount).toBe(3);
   });
 
   it('derives the links, queries, and de-duplicated keywords from the record', async () => {
     routeRecord(dossierMetadata(1));
     routeData();
 
-    const paper = (await h.service.getPaper(HIGGS.recid, 25, h.call()))?.paper;
+    const paper = expectFound(await h.service.getPaper(HIGGS.recid, 25, h.call())).paper;
 
     expect(paper).toMatchObject({
       inspireUrl: `https://inspirehep.net/literature/${HIGGS.recid}`,
@@ -746,9 +1238,9 @@ describe('getPaper', () => {
     routeRecord();
     routeData();
 
-    const paper = (await h.service.getPaper(HIGGS.recid, 25, h.call()))?.paper;
+    const paper = expectFound(await h.service.getPaper(HIGGS.recid, 25, h.call())).paper;
 
-    expect(paper?.hepdata).toEqual({
+    expect(paper.hepdata).toEqual({
       status: 'available',
       inspireDataRecid: '1860001',
       recordDoi: '10.17182/hepdata.89456',
@@ -762,30 +1254,30 @@ describe('getPaper', () => {
     routeRecord();
     routeData(dataPage(TWO_RECORD_PAPERS['1797621'], { total: 2 }));
 
-    const lookup = await h.service.getPaper(HIGGS.recid, 25, h.call());
+    const lookup = expectFound(await h.service.getPaper(HIGGS.recid, 25, h.call()));
 
-    expect(lookup?.hepdataRecordCount).toBe(2);
-    expect(lookup?.paper.hepdata.recordDoi).toBe('10.17182/hepdata.98625');
-    expect(lookup?.paper.hepdata.otherRecords).toHaveLength(1);
+    expect(lookup.hepdataRecordCount).toBe(2);
+    expect(lookup.paper.hepdata.recordDoi).toBe('10.17182/hepdata.98625');
+    expect(lookup.paper.hepdata.otherRecords).toHaveLength(1);
   });
 
   it('reports status none when the data collection holds no record', async () => {
     routeRecord();
     routeData(emptyBody());
 
-    const paper = (await h.service.getPaper(HIGGS.recid, 25, h.call()))?.paper;
+    const paper = expectFound(await h.service.getPaper(HIGGS.recid, 25, h.call())).paper;
 
-    expect(paper?.hepdata).toEqual({ status: 'none' });
+    expect(paper.hepdata).toEqual({ status: 'none' });
   });
 
   it('degrades to lookup_failed and logs when the availability lookup fails', async () => {
     routeRecord();
     h.route('/data', jsonResponse(notFoundBody(), { status: 404 }));
 
-    const paper = (await h.service.getPaper(HIGGS.recid, 25, h.call()))?.paper;
+    const paper = expectFound(await h.service.getPaper(HIGGS.recid, 25, h.call())).paper;
 
-    expect(paper?.hepdata).toEqual({ status: 'lookup_failed' });
-    expect(paper?.recid).toBe(HIGGS.recid);
+    expect(paper.hepdata).toEqual({ status: 'lookup_failed' });
+    expect(paper.recid).toBe(HIGGS.recid);
     expect(
       h.log.calls.some((c) => c.level === 'warning' && /HEPData availability/.test(c.msg)),
     ).toBe(true);
@@ -797,7 +1289,9 @@ describe('getPaper', () => {
 
     const outcome = await settleWithFakeTimers(() => h.service.getPaper(HIGGS.recid, 25, h.call()));
 
-    expect(outcome.ok && outcome.value?.paper.hepdata.status).toBe('lookup_failed');
+    expect(
+      outcome.ok && outcome.value.kind === 'found' ? outcome.value.paper.hepdata.status : undefined,
+    ).toBe('lookup_failed');
   });
 
   it('rethrows an input-class rejection from the availability lookup', async () => {
@@ -830,6 +1324,91 @@ describe('getPaper', () => {
     });
 
     await expect(h.service.getPaper(HIGGS.recid, 25, h.call())).rejects.toBeDefined();
+  });
+
+  it('appends the 11 reference subfields in the same /literature call only when maxReferences > 0 (0 extra requests)', async () => {
+    routeRecord(REFERENCE_PAPERS.eightfold9159);
+    routeData(emptyBody());
+
+    const lookup = expectFound(
+      await h.service.getPaper('9159', 25, h.call(), { maxReferences: 50, referenceOffset: 0 }),
+    );
+
+    expect(h.requests).toHaveLength(2);
+    const fields =
+      h.requests
+        .find((r) => r.path === '/api/literature')
+        ?.params.get('fields')
+        ?.split(',') ?? [];
+    const expectedRefFields = [
+      'references.record',
+      'references.reference.label',
+      'references.reference.title.title',
+      'references.reference.authors.full_name',
+      'references.reference.publication_info',
+      'references.reference.dois',
+      'references.reference.arxiv_eprint',
+      'references.reference.urls.value',
+      'references.reference.isbn',
+      'references.reference.report_numbers',
+      'references.reference.misc',
+    ];
+    for (const field of expectedRefFields) expect(fields).toContain(field);
+    expect(fields).not.toContain('references');
+    expect(fields).not.toContain('references.raw_refs');
+    expect(fields).not.toContain('references.reference.authors');
+    expect(fields.some((f) => f.includes('email'))).toBe(false);
+    expect(lookup.paper.referenceCount).toBe(36);
+    expect(lookup.paper.linkedReferenceCount).toBe(23);
+    expect(lookup.paper.referenceOffset).toBe(0);
+    expect(lookup.paper.references).toHaveLength(36);
+  });
+
+  it('omits reference projections and all five reference fields when maxReferences is 0', async () => {
+    routeRecord(REFERENCE_PAPERS.eightfold9159);
+    routeData(emptyBody());
+
+    const lookup = expectFound(
+      await h.service.getPaper('9159', 25, h.call(), { maxReferences: 0, referenceOffset: 10 }),
+    );
+
+    expect(h.requests).toHaveLength(2);
+    expect(h.requests.find((r) => r.path === '/api/literature')?.params.get('fields')).toBe(
+      DOSSIER_FIELDS,
+    );
+    expect('references' in lookup.paper).toBe(false);
+    expect('referenceCount' in lookup.paper).toBe(false);
+    expect('linkedReferenceCount' in lookup.paper).toBe(false);
+    expect('referenceOffset' in lookup.paper).toBe(false);
+    expect('nextReferenceOffset' in lookup.paper).toBe(false);
+  });
+
+  it('carries reference projections across merged-recid redirects and degraded HEPData lookups', async () => {
+    h.route('/literature', (request) => {
+      const q = new URL(request.url).searchParams.get('q');
+      return jsonResponse(
+        q === 'recid:9159' ? literaturePage([REFERENCE_PAPERS.eightfold9159]) : emptyBody(),
+      );
+    });
+    h.route('/literature/99999', mergedRecidResponse('9159'));
+    h.route('/data', jsonResponse(notFoundBody(), { status: 404 }));
+
+    const lookup = expectFound(
+      await h.service.getPaper('99999', 25, h.call(), { maxReferences: 10, referenceOffset: 0 }),
+    );
+
+    expect(lookup.paper.recid).toBe('9159');
+    expect(lookup.paper.mergedFrom).toBe('99999');
+    expect(lookup.paper.hepdata.status).toBe('lookup_failed');
+    expect(lookup.paper.referenceCount).toBe(36);
+    expect(lookup.paper.linkedReferenceCount).toBe(23);
+    expect(lookup.paper.references).toHaveLength(10);
+    expect(lookup.paper.nextReferenceOffset).toBe(10);
+    const litRequests = h.requests.filter((r) => r.path === '/api/literature');
+    expect(litRequests).toHaveLength(2);
+    for (const req of litRequests) {
+      expect(req.params.get('fields')).toContain('references.record');
+    }
   });
 });
 
@@ -865,16 +1444,16 @@ describe('getPaper on a merged recid', () => {
     routeData();
     h.route(`/literature/${MERGED}`, mergedRecidResponse(SURVIVOR));
 
-    const lookup = await h.service.getPaper(MERGED, 25, h.call());
+    const lookup = expectFound(await h.service.getPaper(MERGED, 25, h.call()));
 
-    expect(lookup?.paper).toMatchObject({
+    expect(lookup.paper).toMatchObject({
       recid: SURVIVOR,
       mergedFrom: MERGED,
       resolvedAs: 'recid',
       inspireUrl: `https://inspirehep.net/literature/${SURVIVOR}`,
       citingQuery: `refersto:recid:${SURVIVOR}`,
     });
-    expect(lookup?.paper.hepdata.status).toBe('available');
+    expect(lookup.paper.hepdata.status).toBe('available');
     expect(queries()).toEqual(
       [
         `/api/literature recid:${MERGED}`,
@@ -898,10 +1477,10 @@ describe('getPaper on a merged recid', () => {
       mergedRecidResponse(SURVIVOR, `/api/literature/${SURVIVOR}/`, 308),
     );
 
-    const lookup = await h.service.getPaper(MERGED, 25, h.call());
+    const lookup = expectFound(await h.service.getPaper(MERGED, 25, h.call()));
 
-    expect(lookup?.paper.recid).toBe(SURVIVOR);
-    expect(lookup?.paper.mergedFrom).toBe(MERGED);
+    expect(lookup.paper.recid).toBe(SURVIVOR);
+    expect(lookup.paper.mergedFrom).toBe(MERGED);
   });
 
   it('follows a chain of redirects to the record that answers, naming the recid asked for', async () => {
@@ -911,10 +1490,10 @@ describe('getPaper on a merged recid', () => {
     h.route(`/literature/${MERGED}`, mergedRecidResponse(MIDDLE));
     h.route(`/literature/${MIDDLE}`, mergedRecidResponse(SURVIVOR));
 
-    const lookup = await h.service.getPaper(MERGED, 25, h.call());
+    const lookup = expectFound(await h.service.getPaper(MERGED, 25, h.call()));
 
-    expect(lookup?.paper.recid).toBe(SURVIVOR);
-    expect(lookup?.paper.mergedFrom).toBe(MERGED);
+    expect(lookup.paper.recid).toBe(SURVIVOR);
+    expect(lookup.paper.mergedFrom).toBe(MERGED);
     expect(probe(MERGED)).toHaveLength(1);
     expect(probe(MIDDLE)).toHaveLength(1);
     expect(h.requests).toHaveLength(8);
@@ -929,34 +1508,89 @@ describe('getPaper on a merged recid', () => {
     );
     h.route(`/literature/${MERGED}`, mergedRecidResponse(SURVIVOR));
 
-    const lookup = await h.service.getPaper(MERGED, 25, h.call(), { requireHepdata: true });
+    const lookup = expectFound(
+      await h.service.getPaper(MERGED, 25, h.call(), { requireHepdata: true }),
+    );
 
-    expect(lookup?.paper.recid).toBe(SURVIVOR);
-    expect(lookup?.paper.hepdata.status).toBe('available');
+    expect(lookup.paper.recid).toBe(SURVIVOR);
+    expect(lookup.paper.hepdata.status).toBe('available');
   });
 
   it.each([
     ['404', () => jsonResponse(notFoundBody(), { status: 404 })],
     ['410', () => jsonResponse({ message: 'PIDDeletedRESTError', status: 410 }, { status: 410 })],
   ])(
-    'returns undefined after one probe when INSPIRE answers %s for the recid',
+    'returns missing after one probe when INSPIRE answers %s for the recid',
     async (_status, reply) => {
       routeRecords();
       routeData();
       h.route('/literature/999999999', reply());
 
-      await expect(h.service.getPaper('999999999', 25, h.call())).resolves.toBeUndefined();
+      await expect(h.service.getPaper('999999999', 25, h.call())).resolves.toEqual({
+        kind: 'missing',
+      });
       expect(h.requests).toHaveLength(3);
       expect(probe('999999999')).toHaveLength(1);
     },
   );
 
-  it('returns undefined and logs when INSPIRE serves the recid that its search does not return', async () => {
+  it('returns unpublished when INSPIRE answers 401 for the recid probe, directly or after a merge redirect', async () => {
+    routeRecords();
+    routeData();
+    h.route(
+      '/literature/1593170',
+      jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }),
+    );
+
+    await expect(h.service.getPaper('1593170', 25, h.call())).resolves.toEqual({
+      kind: 'unpublished',
+      recid: '1593170',
+    });
+    expect(probe('1593170')).toHaveLength(1);
+
+    h.dispose();
+    h = createServiceHarness();
+    routeRecords();
+    routeData();
+    h.route(`/literature/${MERGED}`, mergedRecidResponse('1593170'));
+    h.route(
+      '/literature/1593170',
+      jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }),
+    );
+
+    await expect(h.service.getPaper(MERGED, 25, h.call())).resolves.toEqual({
+      kind: 'unpublished',
+      recid: '1593170',
+      mergedFrom: MERGED,
+    });
+  });
+
+  it('maps 401 on probeLiteratureRecid to unpublished in resolveQueryRecids while keeping 401 on search as an error', async () => {
+    h.route('/literature', jsonResponse(literaturePage([{ control_number: Number(HIGGS.recid) }])));
+    h.route(
+      '/literature/1593170',
+      jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }),
+    );
+
+    const resolved = await h.service.resolveQueryRecids(['1593170', HIGGS.recid], h.call());
+
+    expect(resolved.get('1593170')).toEqual({ kind: 'unpublished' });
+    expect(resolved.get(HIGGS.recid)).toEqual({ kind: 'indexed', recid: HIGGS.recid });
+
+    h.dispose();
+    h = createServiceHarness();
+    h.route('/literature', jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }));
+    await expect(h.service.searchLiterature(searchParams(), h.call())).rejects.toMatchObject({
+      data: { status: 401 },
+    });
+  });
+
+  it('returns missing and logs when INSPIRE serves the recid that its search does not return', async () => {
     routeRecords();
     routeData();
     h.route(`/literature/${MERGED}`, jsonResponse({ id: MERGED, metadata: record(MERGED) }));
 
-    await expect(h.service.getPaper(MERGED, 25, h.call())).resolves.toBeUndefined();
+    await expect(h.service.getPaper(MERGED, 25, h.call())).resolves.toEqual({ kind: 'missing' });
     expect(h.requests).toHaveLength(3);
     expect(h.log.calls).toContainEqual({
       level: 'warning',
@@ -1110,6 +1744,17 @@ describe('getHepdataAvailability', () => {
 });
 
 describe('exportCitations', () => {
+  it('exports MAX_EXPORT_SIZE = 100 while keeping MAX_PAGE_SIZE = 1000, and probes size=101 in one request at size 100', async () => {
+    expect(MAX_EXPORT_SIZE).toBe(100);
+    expect(MAX_PAGE_SIZE).toBe(1_000);
+    h.route('/literature', textResponse(exportBody(BIBTEX_ENTRIES)));
+
+    await h.service.exportCitations(exportParams({ page: 1, size: MAX_EXPORT_SIZE }), h.call());
+
+    expect(h.requests).toHaveLength(1);
+    expect(h.requests[0]?.params.get('size')).toBe('101');
+  });
+
   it('asks page 1 for size + 1 entries in the requested format, in one request with no page or fields', async () => {
     h.route('/literature', textResponse(exportBody(BIBTEX_ENTRIES)));
 
@@ -1422,6 +2067,30 @@ describe('exportCitations past page 1', () => {
       code: JsonRpcErrorCode.ValidationError,
       data: { reason: 'invalid_query' },
     });
+  });
+
+  it('aborts the sibling total request cleanly when exportPage fails with export_too_slow', async () => {
+    let totalSignal: AbortSignal | undefined;
+    const hang = hangingFetch();
+    h.dispose();
+    h = createServiceHarness({
+      fetch: async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.searchParams.has('format')) {
+          return new Response('Bad Gateway', { status: 502 });
+        }
+        totalSignal = init?.signal ?? undefined;
+        return await hang(input, init);
+      },
+    });
+
+    await expect(
+      h.service.exportCitations(exportParams({ page: 2, size: 50 }), h.call()),
+    ).rejects.toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'export_too_slow', retryable: false, size: 50 },
+    });
+    expect(totalSignal?.aborted).toBe(true);
   });
 
   it('fails a call cancelled while the total is in flight, rather than returning the page without it', async () => {
@@ -2435,6 +3104,18 @@ describe('searchExperiments', () => {
     expect(h.requests[0]?.params.get('q')).toBe(query);
   });
 
+  it('folds accented Latin free text and normalizes multi-entry exact legacy_name/recid lists', async () => {
+    h.route('/experiments', jsonResponse(experimentPage()));
+
+    await search('Fréjus');
+    await search('legacy_name:"CERN-LHC-ATLAS" or 1346343');
+
+    expect(h.requests[0]?.params.get('q')).toBe('(Fréjus) OR (Frejus)');
+    expect(h.requests[1]?.params.get('q')).toBe(
+      'legacy_name:"CERN-LHC-ATLAS" OR control_number:1346343',
+    );
+  });
+
   it('maps an ongoing experiment: sentinel date_completed becomes ongoing, not a date', async () => {
     h.route('/experiments', jsonResponse(experimentPage([experimentMetadata()], { total: 4 })));
 
@@ -2600,6 +3281,18 @@ describe('searchInstitutions', () => {
       expect(h.requests[0]?.params.get('q')).toBe(query);
     },
   );
+
+  it('folds accented Latin free text and normalizes multi-entry exact legacy_ICN/recid lists', async () => {
+    h.route('/institutions', jsonResponse(emptyBody()));
+
+    await search('São Paulo');
+    await search('legacy_ICN:"Tokyo U." or legacy_ICN:"CERN" Or 903186');
+
+    expect(h.requests[0]?.params.get('q')).toBe('(São Paulo) OR (Sao Paulo)');
+    expect(h.requests[1]?.params.get('q')).toBe(
+      'legacy_ICN:"Tokyo U." OR legacy_ICN:"CERN" OR control_number:903186',
+    );
+  });
 
   it.each([true, false])('reads hasMore from links.next (%s), not the total', async (next) => {
     h.route(
@@ -2897,7 +3590,10 @@ describe('searchHepdata', () => {
 describe('titles and abstracts as text', () => {
   const searchHit = async () =>
     (await h.service.searchLiterature(searchParams(), h.call())).papers[0];
-  const dossier = async () => (await h.service.getPaper(HIGGS.recid, 25, h.call()))?.paper;
+  const dossier = async () => {
+    const result = await h.service.getPaper(HIGGS.recid, 25, h.call());
+    return result.kind === 'found' ? result.paper : undefined;
+  };
   const hepdataRecord = async () =>
     (await h.service.searchHepdata({ query: 'x', sort: 'relevance', page: 1, size: 10 }, h.call()))
       .records[0];

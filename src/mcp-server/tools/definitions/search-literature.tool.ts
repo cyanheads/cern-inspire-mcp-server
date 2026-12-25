@@ -9,11 +9,13 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   blankAsUnset,
+  curlyQuoteNotice,
   documentTypesInput,
   formatAppliedFilters,
   hasEmptyQueryField,
   hasFacetFilters,
   moreResultsNotice,
+  normalizeQueryQuotes,
   pastLastPageNotice,
   RESULT_WINDOW,
   subjectsInput,
@@ -22,8 +24,12 @@ import {
 } from '@/mcp-server/tools/inputs.js';
 import { prepareLiteratureQuery } from '@/mcp-server/tools/prepare-literature-query.js';
 import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
-import type { FacetFilters } from '@/services/inspire/types.js';
-import { callerEcho, identifier, inline, quote } from '@/utils/render.js';
+import type {
+  FacetFilters,
+  LiteratureBreakdown,
+  LiteratureSearchPage,
+} from '@/services/inspire/types.js';
+import { callerEcho, cell, identifier, inline, quote } from '@/utils/render.js';
 
 /** Above this many matches a query is flagged as possibly mis-parsed (Design Decisions #17). */
 const BROAD_MATCH_THRESHOLD = 100_000;
@@ -45,6 +51,7 @@ const SHORT_OPERATORS = new Set([
   'journal',
   'd',
   'date',
+  'da',
   'de',
   'topcite',
   'tc',
@@ -54,6 +61,9 @@ const SHORT_OPERATORS = new Set([
   'rn',
   'fa',
   'ac',
+  'texkey',
+  'primarch',
+  'fulltext',
   'aff',
   'af',
   'affil',
@@ -91,6 +101,10 @@ const SORTS = ['relevance', 'mostrecent', 'mostcited'] as const;
 const literatureHitSchema = z
   .object({
     recid: z.string().describe('INSPIRE literature record ID; pass to cern_inspire_get_paper.'),
+    withdrawn: z
+      .boolean()
+      .optional()
+      .describe('True when INSPIRE marks the record withdrawn; omitted otherwise.'),
     title: z
       .string()
       .describe(
@@ -131,11 +145,18 @@ const literatureHitSchema = z
     arxivCategories: z
       .array(z.string().describe('arXiv category.'))
       .describe('arXiv categories of the e-print.'),
-    doi: z.string().optional().describe('First DOI, when the paper has one.'),
+    doi: z
+      .string()
+      .optional()
+      .describe(
+        'Primary DOI of the paper, preferring non-correction entries over erratum/addendum/editorial note and never additional material; omitted when none applies.',
+      ),
     publication: z
       .string()
       .optional()
-      .describe('First publication reference: "Journal Vol (Year) pages" or its free-text form.'),
+      .describe(
+        'Primary publication reference ("Journal Vol (Year) pages" or its free-text form), preferring non-correction entries over erratum/addendum/editorial note and never additional material.',
+      ),
     abstractSnippet: z
       .string()
       .optional()
@@ -153,9 +174,106 @@ const literatureHitSchema = z
 
 type LiteratureHitOutput = z.infer<typeof literatureHitSchema>;
 
+const breakdownCountSchema = z
+  .object({
+    value: z.string().describe('Facet label as INSPIRE records it.'),
+    papers: z.number().describe('Matching papers carrying this value.'),
+  })
+  .describe('One facet bucket count.');
+
+const breakdownSchema = z
+  .object({
+    totalPapers: z
+      .number()
+      .describe(
+        'Total matching papers reported by the facets endpoint (may differ slightly from totalCount if the index updates between requests).',
+      ),
+    documentTypes: z
+      .array(breakdownCountSchema)
+      .describe(
+        'Paper counts by document type, descending. Papers can carry multiple types (including published alongside article or review), so counts overlap and can sum past totalPapers.',
+      ),
+    subjects: z
+      .array(breakdownCountSchema)
+      .describe(
+        'Paper counts by INSPIRE subject, descending. Papers can carry multiple subjects, so counts overlap and can sum past totalPapers.',
+      ),
+    years: z
+      .array(
+        z
+          .object({
+            year: z.number().describe('Four-digit earliest-date year.'),
+            papers: z.number().describe('Matching papers with earliest date in this year.'),
+          })
+          .describe('Paper count for one year.'),
+      )
+      .describe(
+        'Paper counts by earliest-date year in ascending order; years with zero matches are omitted. For refersto:recid:N queries, this gives filtered citing papers per year.',
+      ),
+    collaborations: z
+      .array(breakdownCountSchema)
+      .describe(
+        'Top 20 collaborations by paper count, descending (INSPIRE caps this facet at 20). Papers can credit multiple collaborations.',
+      ),
+    arxivCategories: z
+      .array(breakdownCountSchema)
+      .describe(
+        'Top 20 arXiv categories by paper count, descending (INSPIRE caps this facet at 20). Papers can carry multiple categories, so counts overlap.',
+      ),
+  })
+  .describe(
+    'Facet breakdown over the full matched set when include_breakdown is true. Omitted when include_breakdown is false, when totalCount is 0, or when the optional facets request fails or times out.',
+  );
+
+type LiteratureBreakdownOutput = z.infer<typeof breakdownSchema>;
+
+function renderBreakdownCounts(
+  heading: string,
+  labelHeader: string,
+  rows: readonly { value: string; papers: number }[],
+): string[] {
+  if (rows.length === 0) return [`#### ${heading}`, 'None recorded.'];
+  return [
+    `#### ${heading}`,
+    `| ${labelHeader} | Papers |`,
+    '|:--|--:|',
+    ...rows.map((row) => `| ${cell(row.value)} | ${row.papers} |`),
+  ];
+}
+
+function renderBreakdown(breakdown: LiteratureBreakdownOutput): string[] {
+  return [
+    '### Breakdown',
+    `**Total papers (facets):** ${breakdown.totalPapers}`,
+    "Counts across document types, subjects, collaborations, and arXiv categories overlap because papers can carry multiple labels (including published alongside other document types). Collaborations and arXiv categories are capped at INSPIRE's top 20.",
+    '',
+    ...renderBreakdownCounts('Document types', 'Document type', breakdown.documentTypes),
+    '',
+    ...renderBreakdownCounts('Subjects', 'Subject', breakdown.subjects),
+    '',
+    ...(breakdown.years.length === 0
+      ? ['#### Years', 'None recorded.']
+      : [
+          '#### Years',
+          '| Year | Papers |',
+          '|:--|--:|',
+          ...breakdown.years.map((row) => `| ${row.year} | ${row.papers} |`),
+        ]),
+    '',
+    ...renderBreakdownCounts('Collaborations (top 20)', 'Collaboration', breakdown.collaborations),
+    '',
+    ...renderBreakdownCounts(
+      'arXiv categories (top 20)',
+      'arXiv category',
+      breakdown.arxivCategories,
+    ),
+  ];
+}
+
 function renderHit(hit: LiteratureHitOutput, position: number): string[] {
   const lines = [`### ${position}. ${inline(hit.title) || '(untitled)'}`];
   const facts = [`**recid:** ${hit.recid}`];
+  if (hit.withdrawn) facts.push('**Status:** withdrawn');
   if (hit.date) facts.push(`**Date:** ${inline(hit.date)}`);
   facts.push(
     `**Citations:** ${hit.citationCount}${
@@ -203,7 +321,7 @@ function renderHit(hit: LiteratureHitOutput, position: number): string[] {
 export const searchLiteratureTool = tool('cern_inspire_search_literature', {
   title: 'Search INSPIRE literature',
   description:
-    'Search INSPIRE-HEP papers with INSPIRE query syntax or free text, filtered by document type, subject, and year, sorted by relevance, recency, or citations. Returns one page of papers with recid, title, first author, date, citation counts, arXiv ID, DOI, publication, and an abstract snippet; pass a recid to cern_inspire_get_paper for the full record or to cern_inspire_export_citations ("recid:N") for BibTeX. Empty recognized field clauses are invalid; other malformed syntax can widen or empty the match, so check an unexpectedly broad or empty result against cern_inspire_list_reference topic search_syntax. Only the first 10,000 results of a query are reachable.',
+    'Search INSPIRE-HEP papers with INSPIRE query syntax or free text, filtered by document type, subject, and year, sorted by relevance, recency, or citations. Returns one page of papers with recid, withdrawn status, title, first author, date, citation counts, arXiv ID, DOI, publication, and an abstract snippet, plus an optional facet breakdown (document types, subjects, years, top 20 collaborations, top 20 arXiv categories) when include_breakdown is true; pass a recid to cern_inspire_get_paper for the full record or to cern_inspire_export_citations ("recid:N") for BibTeX. Empty recognized field clauses are invalid; other malformed syntax can widen or empty the match, so check an unexpectedly broad or empty result against cern_inspire_list_reference topic search_syntax. Only the first 10,000 results of a query are reachable.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: z
@@ -212,7 +330,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
       .min(1)
       .max(1000)
       .describe(
-        'INSPIRE query syntax or free text. Common operators: "a Jane.Doe.1" or "a Doe, J" (author), "t higgs boson" (title words), "cn atlas" or "collaboration:atlas" (collaboration), "date > 2015", "topcite 500+" (cited 500+ times), "refersto:recid:451647" (papers citing a record), "citedby:recid:451647" (its references), "j Phys.Rev.Lett." (journal), "eprint 1207.7214"; combine with and/or/not. Bare words search all fields. Empty recognized field clauses such as a: or a:"" (including whitespace-only quoted values) are invalid; other syntax is passed to INSPIRE without complete grammar validation. See cern_inspire_list_reference topic search_syntax.',
+        'INSPIRE query syntax or free text. Common operators: "a Jane.Doe.1" or "a Doe, J" (author), "t higgs boson" (title words), "cn atlas" or "collaboration:atlas" (collaboration), "de > 2015", "topcite 500+" (cited 500+ times), "refersto:recid:451647" (papers citing a record), "citedby:recid:451647" (its references), "j Phys.Rev.Lett." (journal), "eprint 1207.7214"; combine with and/or/not. Bare words search all fields. Empty recognized field clauses such as a: or a:"" (including whitespace-only quoted values) are invalid; other syntax is passed to INSPIRE without complete grammar validation. See cern_inspire_list_reference topic search_syntax.',
       ),
     sort: blankAsUnset(z.enum(SORTS).default('relevance')).describe(
       'Result order: relevance (default), mostrecent, or mostcited.',
@@ -227,6 +345,9 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     size: blankAsUnset(z.number().int().min(1).default(10)).describe(
       `Papers per page (positive integer, default 10; above ${MAX_PAGE_SIZE} uses ${MAX_PAGE_SIZE}).`,
     ),
+    include_breakdown: blankAsUnset(z.boolean().default(false)).describe(
+      'Also fetch facet counts over the full matched set (document types, subjects, years, top 20 collaborations, top 20 arXiv categories) in one parallel request; default false.',
+    ),
   }),
   output: z.object({
     papers: z
@@ -235,6 +356,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     page: z.number().describe('The page returned.'),
     size: z.number().describe('The effective page size after clamping.'),
     hasMore: z.boolean().describe('True when INSPIRE has a further page of results.'),
+    breakdown: breakdownSchema.optional(),
   }),
   enrichment: {
     totalCount: z.number().describe('Total literature records the query matched.'),
@@ -254,7 +376,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
       .string()
       .optional()
       .describe(
-        'Guidance on an empty, very broad, or paged result, and each arXiv clause sent without its version suffix.',
+        'Guidance on an empty, very broad, or paged result, each arXiv clause sent without its version suffix, or an unavailable facet breakdown.',
       ),
   },
   enrichmentTrailer: {
@@ -329,7 +451,8 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     ctx.enrich({ truncated: false, shown: 0, cap: input.size, appliedFilters });
     ctx.enrich.total(0);
 
-    if (hasEmptyQueryField(input.query)) {
+    const normalized = normalizeQueryQuotes(input.query);
+    if (hasEmptyQueryField(normalized.query)) {
       throw ctx.fail(
         'invalid_query',
         'A recognized INSPIRE field clause has no value; use "a Witten", for example.',
@@ -356,27 +479,77 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
 
     const inspire = getInspireService();
     const call = inspire.beginCall(ctx);
-    const sent = await prepareLiteratureQuery(input.query, inspire, call, (message) =>
+    const sent = await prepareLiteratureQuery(normalized.query, inspire, call, (message) =>
       ctx.fail('invalid_query', message),
     );
-    const result = await inspire.searchLiterature(
-      { query: sent.query, sort: input.sort, page: input.page, size: input.size, ...filters },
-      call,
-    );
+    const searchParams = {
+      query: sent.query,
+      sort: input.sort,
+      page: input.page,
+      size: input.size,
+      ...filters,
+    };
+    let result: LiteratureSearchPage;
+    let breakdown: LiteratureBreakdown | undefined;
+    let breakdownFailed = false;
+    if (input.include_breakdown) {
+      const breakdownCut = new AbortController();
+      const [searchOutcome, breakdownOutcome] = await Promise.allSettled([
+        inspire.searchLiterature(searchParams, call).catch((error: unknown) => {
+          breakdownCut.abort();
+          throw error;
+        }),
+        inspire.getLiteratureBreakdown(sent.query, filters, call, breakdownCut.signal),
+      ]);
+      if (searchOutcome.status === 'rejected') throw searchOutcome.reason;
+      result = searchOutcome.value;
+      if (breakdownOutcome.status === 'rejected') {
+        if (ctx.signal.aborted) throw breakdownOutcome.reason;
+        if (result.total > 0) {
+          breakdownFailed = true;
+          ctx.log.warning(
+            'Literature breakdown facets failed; returning search page without breakdown',
+            {
+              query: sent.query,
+              error:
+                breakdownOutcome.reason instanceof Error
+                  ? breakdownOutcome.reason.message
+                  : String(breakdownOutcome.reason),
+            },
+          );
+        }
+      } else if (result.total > 0) {
+        breakdown = breakdownOutcome.value;
+      }
+    } else {
+      result = await inspire.searchLiterature(searchParams, call);
+    }
     ctx.enrich.total(result.total);
     ctx.enrich({ shown: result.papers.length });
     ctx.log.info('Literature search completed', {
       total: result.total,
       shown: result.papers.length,
       page: input.page,
+      ...(input.include_breakdown
+        ? { breakdown: breakdown ? 'read' : breakdownFailed ? 'failed' : 'omitted' }
+        : {}),
     });
 
-    const notices = reduction ? [reduction, ...sent.notices] : sent.notices;
+    const notices = [
+      ...(reduction ? [reduction] : []),
+      ...(normalized.changed ? [curlyQuoteNotice(sent.query)] : []),
+      ...sent.notices,
+    ];
     if (result.papers.length === 0) {
       notices.push(...zeroHitNotice({ ...input, query: sent.query }, result.total, filters));
     } else if (result.total > BROAD_MATCH_THRESHOLD) {
       notices.push(
         `This query matched ${result.total.toLocaleString('en-US')} of INSPIRE's ~1.9 M records. INSPIRE does not reject malformed syntax (an unparsed operator widens the match), so check the query against cern_inspire_list_reference topic search_syntax.`,
+      );
+    }
+    if (breakdownFailed) {
+      notices.push(
+        'Facet breakdown could not be read from INSPIRE this time; search results are complete. Retry this call for the breakdown.',
       );
     }
 
@@ -403,6 +576,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
       page: input.page,
       size: input.size,
       hasMore: result.hasMore,
+      ...(breakdown ? { breakdown } : {}),
     };
   },
 
@@ -415,6 +589,9 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     result.papers.forEach((hit, i) => {
       lines.push('', ...renderHit(hit, offset + i + 1));
     });
+    if (result.breakdown) {
+      lines.push('', ...renderBreakdown(result.breakdown));
+    }
     return [{ type: 'text', text: lines.join('\n') }];
   },
 });
@@ -439,7 +616,7 @@ function zeroHitNotice(
   }
   if (AUTHOR_OPERATOR.test(input.query) && BAI_TOKEN.test(input.query)) {
     fragments.push(
-      'Author BAIs are exact and case-sensitive, and usually spell out the first name (Jane.Doe.1, not J.Doe.1); resolve the person with cern_inspire_search_authors.',
+      'Author BAIs are exact and usually spell out the first name (Jane.Doe.1, not J.Doe.1); resolve the person with cern_inspire_search_authors.',
     );
   }
   return fragments;

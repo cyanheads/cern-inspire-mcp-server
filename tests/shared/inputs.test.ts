@@ -43,6 +43,15 @@ describe('paperInput', () => {
     ['arXiv:HEP-TH/9711200V3', 'hep-th/9711200'],
     ['https://arxiv.org/abs/1207.7214', '1207.7214'],
     ['https://arxiv.org/pdf/1207.7214v2.pdf', '1207.7214'],
+    ['arXiv 1207.7214', '1207.7214'],
+    ['arXiv hep-th/9711200', 'hep-th/9711200'],
+    ['ARXIV 1207.7214v2', '1207.7214'],
+    ['https://arxiv.org/html/2406.17594v1', '2406.17594'],
+    ['https://arxiv.org/html/2406.17594v1#S1', '2406.17594'],
+    ['https://arxiv.org/abs/1207.7214?context=hep-ex', '1207.7214'],
+    ['https://arxiv.org/pdf/1207.7214.pdf?v=1', '1207.7214'],
+    ['http://arxiv.org/abs/1207.7214#abstract', '1207.7214'],
+    ['10.48550/arXiv.1207.7214', '10.48550/arXiv.1207.7214'],
     ['hep-th/9711200', 'hep-th/9711200'],
     ['arXiv:hep-th/9711200', 'hep-th/9711200'],
     ['https://arxiv.org/abs/hep-th/9711200v1', 'hep-th/9711200'],
@@ -57,6 +66,14 @@ describe('paperInput', () => {
     ['https://inspirehep.net/api/literature/451647', '451647'],
     ['https://www.hepdata.net/record/ins1124337', '1124337'],
     ['ins1124337', '1124337'],
+    ['Maldacena:1997re', 'Maldacena:1997re'],
+    ['"Maldacena:1997re"', 'Maldacena:1997re'],
+    ['texkey:Maldacena:1997re', 'Maldacena:1997re'],
+    ['texkey Maldacena:1997re', 'Maldacena:1997re'],
+    ['de Wit:1984pk', 'de Wit:1984pk'],
+    ['"de Wit:1984pk"', 'de Wit:1984pk'],
+    ['texkey "de Wit:1984pk"', 'de Wit:1984pk'],
+    ["'tHooft:1973jz", "'tHooft:1973jz"],
   ])('accepts %j and hands the handler %j', (input, expected) => {
     expect(parsed(paperInput, input)).toBe(expected);
   });
@@ -75,6 +92,16 @@ describe('paperInput', () => {
     'ins',
     '10.1016/*',
     'doi:10.1016/j.physletb.2012.08.02?',
+    'arXiv 451647',
+    'arXiv Maldacena:1997re',
+    'ARXIV Maldacena:1997re',
+    'https://arxiv.org/src/1207.7214',
+    'https://arxiv.org/abs/1207.7214/extra',
+    'Maldacena:1997RE',
+    'https://example.org/foo:2020ab',
+    'arxiv:Maldacena:1997re',
+    'doi:Maldacena:1997re',
+    'texkey:451647',
   ])('rejects %j with the pattern message', (input) => {
     const result = field(paperInput, input);
 
@@ -135,7 +162,15 @@ describe('paperInput', () => {
       { description?: string; maxLength?: number }
     >;
     const description = properties.paper?.description ?? '';
-    for (const form of ['recid', 'arXiv', 'DOI', 'doi.org', 'inspirehep.net', '256 characters']) {
+    for (const form of [
+      'recid',
+      'arXiv',
+      'DOI',
+      'texkey',
+      'doi.org',
+      'inspirehep.net',
+      '256 characters',
+    ]) {
       expect(description).toContain(form);
     }
     expect(properties.paper?.maxLength).toBe(256);
@@ -154,6 +189,9 @@ describe('paperInput', () => {
     'https://arxiv.org/abs/1207.7214',
     'https://arxiv.org/abs/hep-th/9711200v1',
     'https://arxiv.org/pdf/1207.7214v2.pdf',
+    'https://arxiv.org/html/2406.17594v1',
+    'arXiv 1207.7214',
+    '10.48550/arXiv.1207.7214',
     '10.1016/j.physletb.2012.08.020',
     'doi:10.1016/j.physletb.2012.08.020',
     'https://doi.org/10.1016/j.physletb.2012.08.020',
@@ -162,6 +200,10 @@ describe('paperInput', () => {
     'https://inspirehep.net/api/literature/1124337',
     'https://www.hepdata.net/record/ins1124337',
     'ins1124337',
+    'Maldacena:1997re',
+    'texkey:Maldacena:1997re',
+    'texkey "de Wit:1984pk"',
+    "'tHooft:1973jz",
   ];
 
   /**
@@ -227,6 +269,7 @@ describe('paperInput', () => {
       expect.arrayContaining([
         expect.stringContaining('arxiv.org/abs/'),
         expect.stringContaining('arxiv.org/pdf/'),
+        expect.stringContaining('arxiv.org/html/'),
         expect.stringContaining('doi.org/'),
         expect.stringContaining('inspirehep.net/literature/'),
         expect.stringContaining('hepdata.net/record/ins'),

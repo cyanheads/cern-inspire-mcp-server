@@ -23,10 +23,12 @@ import { errorText } from '@/utils/render.js';
 import { type BoundedResponse, fetchBounded } from '../http/fetch-bounded.js';
 import {
   type AuthorRoute,
+  arxivIdFromArxivDoi,
   classifyPaperId,
   normalizePaperId,
+  type PaperIdKind,
   paperIdKey,
-  recidOrTextQuery,
+  prepareNamedSearchQuery,
   routeAuthorQuery,
 } from './identifiers.js';
 import {
@@ -39,6 +41,7 @@ import {
   toHepdataAvailability,
   toHepdataRecord,
   toInstitutionRecord,
+  toLiteratureBreakdown,
   toLiteratureHit,
   toPaperLookup,
 } from './normalize.js';
@@ -58,6 +61,7 @@ import type {
   HepdataSearchParams,
   InstitutionSearchPage,
   InstitutionSearchParams,
+  LiteratureBreakdown,
   LiteratureSearchPage,
   LiteratureSearchParams,
   PaperLookup,
@@ -67,6 +71,7 @@ import type {
   RawDataMetadata,
   RawExperimentMetadata,
   RawInstitutionMetadata,
+  RawLiteratureBreakdownResponse,
   RawLiteratureMetadata,
   RawSearchEnvelope,
   ResolvedAuthor,
@@ -81,9 +86,19 @@ const REPO_URL = 'https://github.com/cyanheads/cern-inspire-mcp-server';
 /** Largest page INSPIRE accepts on its search endpoints. */
 export const MAX_PAGE_SIZE = 1_000;
 
+/** Largest reference page `cern_inspire_get_paper` returns in one call. */
+export const MAX_REFERENCES = 5_000;
+
+/**
+ * Largest citation-export page (`format=bibtex|latex-eu|latex-us`). INSPIRE renders
+ * large-collaboration author lists slowly past 100 entries (15+ s or HTTP 502).
+ */
+export const MAX_EXPORT_SIZE = 100;
 /** One budget per tool call, inside a 60 s client timeout. */
 export const CALL_BUDGET_MS = 55_000;
 const ATTEMPT_TIMEOUT_MS = 15_000;
+/** Single-attempt timeout for optional literature breakdown facets. */
+export const BREAKDOWN_TIMEOUT_MS = 10_000;
 /** Largest selected response observed: 0.79 MB (2,932 authors with affiliations and ids). */
 const MAX_BYTES = 8 * 1024 * 1024;
 /** INSPIRE asks for at least 5 s after a 429 when it sends no Retry-After. */
@@ -109,11 +124,12 @@ const BROAD_SERIES_CUT_MS = 2_000;
 /** In-flight ceiling of the INSPIRE pacer, which every request shares. */
 const INSPIRE_MAX_CONCURRENT = 4;
 /**
- * Citations-by-year series in flight at once. A series holds an INSPIRE slot for
- * as long as INSPIRE takes (about 11 s for CERN's ~77,000 records, up to its 15 s
- * budget), so this leaves at least two of the four slots to every other request.
+ * Optional facet requests (`citations-by-year` and `include_breakdown`) in flight
+ * at once across both features combined. A slow optional facet holds an INSPIRE
+ * slot for up to 10–15 s, so one shared 2-slot gate leaves at least two of the
+ * four pacer slots open for required calls even under mixed optional traffic.
  */
-const SERIES_MAX_CONCURRENT = 2;
+const OPTIONAL_FACET_MAX_CONCURRENT = 2;
 
 const LITERATURE_SEARCH_FIELDS = [
   'control_number',
@@ -128,9 +144,11 @@ const LITERATURE_SEARCH_FIELDS = [
   'citation_count_without_self_citations',
   'arxiv_eprints',
   'dois.value',
+  'dois.material',
   'publication_info',
   'abstracts.value',
   'abstracts.source',
+  'withdrawn',
 ].join(',');
 
 /**
@@ -184,6 +202,31 @@ const PAPER_DOSSIER_FIELDS = [
   'texkeys',
   'urls',
   'license',
+  'withdrawn',
+  'public_notes.value',
+  'public_notes.source',
+  'public_notes.hidden',
+  'related_records.record',
+  'related_records.relation',
+].join(',');
+
+/**
+ * Reference subfields appended to `PAPER_DOSSIER_FIELDS` only when `maxReferences > 0`.
+ * Excludes `raw_refs` to stay well under the 8 MiB ceiling on large reviews, and
+ * projects `authors.full_name` explicitly so whole author objects or emails are never requested.
+ */
+const PAPER_REFERENCE_FIELDS = [
+  'references.record',
+  'references.reference.label',
+  'references.reference.title.title',
+  'references.reference.authors.full_name',
+  'references.reference.publication_info',
+  'references.reference.dois',
+  'references.reference.arxiv_eprint',
+  'references.reference.urls.value',
+  'references.reference.isbn',
+  'references.reference.report_numbers',
+  'references.reference.misc',
 ].join(',');
 
 /** Never includes `email_addresses` — INSPIRE's terms bar collecting them in bulk. */
@@ -258,7 +301,7 @@ const HEPDATA_AVAILABILITY_FIELDS = 'control_number,dois.value,dois.material';
 const HEPDATA_RECORDS_PER_PAPER = 10;
 
 /** The recid, plus the identifiers a resolve hit is checked against. */
-const RESOLVE_FIELDS = 'control_number,dois.value,arxiv_eprints.value';
+const RESOLVE_FIELDS = 'control_number,dois.value,arxiv_eprints.value,texkeys';
 
 /** The statuses INSPIRE answers a merged recid's record URL with, pointing at the record it was merged into. */
 const REDIRECT_STATUSES = [301, 302, 303, 307, 308];
@@ -343,7 +386,14 @@ export interface InspireCall {
 export type QueryRecid =
   | { kind: 'indexed'; recid: string }
   | { kind: 'missing' }
-  | { kind: 'unindexed' };
+  | { kind: 'unindexed' }
+  | { kind: 'unpublished' };
+
+/** Discriminated lookup outcome for `getPaper`: found dossier, unpublished 401 record, or missing. */
+export type PaperLookupResult =
+  | ({ kind: 'found' } & PaperLookup)
+  | { kind: 'unpublished'; recid: string; mergedFrom?: string }
+  | { kind: 'missing' };
 
 type RecidProbe = Exclude<QueryRecid, { kind: 'indexed' }> | { kind: 'redirect'; recid: string };
 
@@ -351,6 +401,15 @@ type RecidProbe = Exclude<QueryRecid, { kind: 'indexed' }> | { kind: 'redirect';
 interface ExchangeOptions {
   accept: readonly number[];
   redirect: NonNullable<RequestInit['redirect']>;
+}
+
+/** Per-request transport overrides for {@link InspireService.request}. */
+interface RequestOptions {
+  attemptTimeoutMs?: number;
+  exchange?: ExchangeOptions;
+  /** Transforms an attempt failure when neither caller nor deadline aborted the attempt. */
+  mapAttemptError?: (error: unknown) => unknown;
+  maxRetries?: number;
 }
 
 /** Every search, facet, and export request: a 200 body, or INSPIRE's 400 or 429 mapped to a reason. */
@@ -462,6 +521,42 @@ function parseCitationsByYear(text: string): RawCitationsByYearResponse {
   return body as unknown as RawCitationsByYearResponse;
 }
 
+function parseLiteratureBreakdown(text: string): RawLiteratureBreakdownResponse {
+  const body = parseJson(text);
+  if (
+    !isRecord(body) ||
+    !isRecord(body.hits) ||
+    !isRecord(body.hits.total) ||
+    typeof body.hits.total.value !== 'number' ||
+    !isRecord(body.aggregations)
+  ) {
+    throw unreadable(
+      'INSPIRE returned JSON without the expected literature facets envelope (hits.total.value, aggregations).',
+    );
+  }
+  return body as unknown as RawLiteratureBreakdownResponse;
+}
+
+/**
+ * Maps a citation-export attempt Timeout (including HTTP 504) or HTTP 502 to a
+ * non-retryable `export_too_slow` ServiceUnavailable error so `withRetry` fails
+ * fast instead of repeating the same slow page size.
+ */
+function mapExportSlowError(error: unknown, size: number): unknown {
+  if (!(error instanceof McpError)) return error;
+  const isTimeout = error.code === JsonRpcErrorCode.Timeout;
+  const isBadGateway =
+    error.code === JsonRpcErrorCode.ServiceUnavailable && error.data?.status === 502;
+  if (!isTimeout && !isBadGateway) return error;
+  const entries = size === 1 ? 'entry' : 'entries';
+  const detail = isBadGateway ? 'returned HTTP 502 while rendering' : 'timed out rendering';
+  return serviceUnavailable(
+    `INSPIRE ${detail} ${size} citation ${entries}.`,
+    { reason: 'export_too_slow', retryable: false, size },
+    { cause: error },
+  );
+}
+
 /** The citation-summary filters the citations-by-year facet ignores (verified 2026-10-01). */
 function seriesIgnoredFilters(params: CitationSummaryParams): SeriesIgnoredFilter[] {
   return [
@@ -497,12 +592,28 @@ function upstreamMessage(text: string): string {
   return dropTags(message).trim().slice(0, 300);
 }
 
-/** True when a resolve hit lists the requested arXiv ID or DOI among its own. */
+/** Verified carrier recids returned by {@link InspireService.lookupPaperId}. */
+interface PaperIdLookup {
+  recids: string[];
+  total: number;
+  visible: number;
+}
+
+/** Returns the sole verified carrier recid when every hit in `total` was checked; else `undefined`. */
+function uniqueCarrier({ recids, total, visible }: PaperIdLookup): string | undefined {
+  const distinct = new Set(recids);
+  return distinct.size === 1 && total <= visible ? distinct.values().next().value : undefined;
+}
+
+/** True when a resolve hit lists the requested arXiv ID, DOI, or texkey among its own. */
 function carriesPaperId(
   metadata: RawLiteratureMetadata | undefined,
-  kind: 'arxiv' | 'doi',
+  kind: Exclude<PaperIdKind, 'recid'>,
   id: string,
 ): boolean {
+  if (kind === 'texkey') {
+    return (metadata?.texkeys ?? []).includes(id);
+  }
   const key = paperIdKey(kind, id);
   const carried = kind === 'doi' ? metadata?.dois : metadata?.arxiv_eprints;
   return (carried ?? []).some(
@@ -540,11 +651,13 @@ export class InspireService {
   private readonly fetchImpl: typeof fetch;
   private readonly pacer: Pacer;
   /**
-   * Admits citations-by-year series to the INSPIRE pacer at most
-   * `SERIES_MAX_CONCURRENT` at a time. It sets no rate of its own: each series
-   * still starts through `pacer`, which keeps the start rate and the 429 cooldown.
+   * Admits optional facet requests (`citations-by-year` and `include_breakdown`)
+   * to the INSPIRE pacer at most `OPTIONAL_FACET_MAX_CONCURRENT` combined at a
+   * time, leaving at least two of the four pacer slots for required calls. Sets
+   * no rate of its own: every request still starts through `pacer`, keeping
+   * start-rate accounting and the 429 cooldown in one place.
    */
-  private readonly seriesGate: Pacer;
+  private readonly optionalFacetGate: Pacer;
   private readonly userAgent: string;
 
   constructor(options: InspireServiceOptions) {
@@ -557,9 +670,9 @@ export class InspireService {
         maxConcurrent: INSPIRE_MAX_CONCURRENT,
         cooldown: { baseMs: 5_000, maxMs: 30_000 },
       });
-    this.seriesGate = createPacer({
-      name: 'inspire-series',
-      maxConcurrent: SERIES_MAX_CONCURRENT,
+    this.optionalFacetGate = createPacer({
+      name: 'inspire-optional-facets',
+      maxConcurrent: OPTIONAL_FACET_MAX_CONCURRENT,
     });
     this.userAgent = `cern-inspire-mcp-server/${options.version} (+${REPO_URL})`;
   }
@@ -572,7 +685,7 @@ export class InspireService {
   /** Releases both pacers' timers and rejects their queued waiters. */
   dispose(): void {
     this.pacer.dispose();
-    this.seriesGate.dispose();
+    this.optionalFacetGate.dispose();
   }
 
   // ─── Literature ───────────────────────────────────────────────────────────
@@ -611,6 +724,49 @@ export class InspireService {
   }
 
   /**
+   * Optional facet breakdown for a literature query via `GET /literature/facets`
+   * (without `facet_name`, `sort`, `page`, `size`, or `fields`). Runs as a single
+   * attempt (no retry) under `BREAKDOWN_TIMEOUT_MS` (capped by `call.deadline`)
+   * behind `optionalFacetGate` so optional facets never starve required calls.
+   */
+  async getLiteratureBreakdown(
+    query: string,
+    filters: FacetFilters,
+    call: InspireCall,
+    abortSignal?: AbortSignal,
+  ): Promise<LiteratureBreakdown> {
+    const started = Date.now();
+    const auxSignal =
+      call.signal && abortSignal
+        ? AbortSignal.any([call.signal, abortSignal])
+        : (abortSignal ?? call.signal);
+    const combinedSignal = auxSignal
+      ? AbortSignal.any([call.ctx.signal, auxSignal])
+      : call.ctx.signal;
+    const breakdownCall: InspireCall = {
+      ctx: call.ctx,
+      deadline: Math.min(call.deadline, started + BREAKDOWN_TIMEOUT_MS),
+      ...(auxSignal ? { signal: auxSignal } : {}),
+    };
+    const raw = await this.optionalFacetGate.run(
+      () =>
+        this.send(
+          '/literature/facets',
+          { q: query, ...facetParams(filters) },
+          breakdownCall,
+          'getLiteratureBreakdown',
+          parseLiteratureBreakdown,
+          { attemptTimeoutMs: BREAKDOWN_TIMEOUT_MS, maxRetries: 0 },
+        ),
+      {
+        signal: combinedSignal,
+        maxWaitMs: Math.max(0, breakdownCall.deadline - started),
+      },
+    );
+    return toLiteratureBreakdown(raw);
+  }
+
+  /**
    * Verifies a filtered or paged selection without rewriting its query. INSPIRE's
    * reference fallback discards source selection: required `titles` reappear
    * despite `fields=control_number`. Under semantic filters that means no
@@ -635,58 +791,102 @@ export class InspireService {
 
   /**
    * Resolves a paper identifier (any form the `paper` input accepts) to a recid.
-   * A recid is returned as-is without a request; an arXiv ID or DOI is looked up,
-   * and only a hit that carries that identifier itself (with a readable recid)
-   * counts, never whatever INSPIRE ranked first. `undefined` when no hit does.
+   * A recid is returned as-is without a request; an arXiv ID, DOI, or texkey is
+   * looked up, and only a hit that carries that identifier itself (with a readable
+   * recid) counts, never whatever INSPIRE ranked first. Texkeys require a unique
+   * verified carrier. For an arXiv DataCite DOI (`10.48550/arXiv.<id>`), tries
+   * `doi:` first (since some INSPIRE records store the DOI without matching
+   * `arxiv_eprints`), falling back to `arxiv:<id>` only when zero hits carry the
+   * DOI. `undefined` when no hit does.
    */
   async resolvePaper(paper: string, call: InspireCall): Promise<ResolvedPaper | undefined> {
     const id = normalizePaperId(paper);
     const kind = classifyPaperId(id);
     if (kind === undefined) {
-      throw invalidParams(`"${id}" is not an INSPIRE recid, arXiv ID, or DOI.`, { paper });
+      throw invalidParams(`"${id}" is not an INSPIRE recid, arXiv ID, DOI, or texkey.`, { paper });
     }
     if (kind === 'recid') return { recid: id, resolvedAs: 'recid' };
 
-    const { recids, visible, total } = await this.lookupPaperId(kind, id, call);
-    if (recids.length !== 1 && visible > 0) {
+    const warnAmbiguous = (
+      target: string,
+      resolvedAs: Exclude<PaperIdKind, 'recid'>,
+      total: number,
+      carriers: number,
+    ) => {
       call.ctx.log.warning('Paper identifier is not carried by exactly one INSPIRE record', {
-        paper: id,
-        resolvedAs: kind,
+        paper: target,
+        resolvedAs,
         total,
-        carriers: recids.length,
+        carriers,
       });
+    };
+
+    const first = await this.lookupPaperId(kind, id, call);
+    if (kind === 'texkey') {
+      const recid = uniqueCarrier(first);
+      if (recid !== undefined) return { recid, resolvedAs: 'texkey' };
+      if (first.visible > 0) warnAmbiguous(id, kind, first.total, new Set(first.recids).size);
+      return;
     }
-    const [recid] = recids;
-    return recid === undefined ? undefined : { recid, resolvedAs: kind };
+
+    const pick = (
+      target: string,
+      resolvedAs: Exclude<PaperIdKind, 'recid'>,
+      lookup: PaperIdLookup,
+    ): ResolvedPaper | undefined => {
+      if (lookup.recids.length !== 1 && lookup.visible > 0) {
+        warnAmbiguous(target, resolvedAs, lookup.total, lookup.recids.length);
+      }
+      const [recid] = lookup.recids;
+      return recid === undefined ? undefined : { recid, resolvedAs };
+    };
+
+    if (first.recids.length > 0) return pick(id, kind, first);
+    const fallbackArxiv = kind === 'doi' ? arxivIdFromArxivDoi(id) : undefined;
+    if (fallbackArxiv !== undefined) {
+      return pick(fallbackArxiv, 'arxiv', await this.lookupPaperId('arxiv', fallbackArxiv, call));
+    }
+    return pick(id, kind, first);
   }
 
   /** Resolves a relation's paper operand only when exactly one distinct carrier can be verified. */
   async resolveQueryPaper(
-    kind: 'arxiv' | 'doi',
+    kind: Exclude<PaperIdKind, 'recid'>,
     id: string,
     call: InspireCall,
   ): Promise<string | undefined> {
     // Parentheses inside a DOI are data, even though the query grammar treats them as grouping.
     const operand = kind === 'doi' && /[()"\\]/.test(id) ? `"${id.replace(/["\\]/g, '\\$&')}"` : id;
-    const { recids, visible, total } = await queryLookup(
+    const first = await queryLookup(
       this.lookupPaperId(kind, id, call, operand),
       'resolving a citation relation paper identifier',
       call,
     );
-    const distinct = new Set(recids);
-    if (distinct.size !== 1 || total > visible) return;
-    return distinct.values().next().value;
+    const match = uniqueCarrier(first);
+    if (match !== undefined) return match;
+    if (first.recids.length > 0) return;
+
+    const fallbackArxiv = kind === 'doi' ? arxivIdFromArxivDoi(id) : undefined;
+    if (fallbackArxiv === undefined) return;
+
+    const fallback = await queryLookup(
+      this.lookupPaperId('arxiv', fallbackArxiv, call),
+      'resolving a citation relation paper identifier',
+      call,
+    );
+    return uniqueCarrier(fallback);
   }
 
   private async lookupPaperId(
-    kind: 'arxiv' | 'doi',
+    kind: Exclude<PaperIdKind, 'recid'>,
     id: string,
     call: InspireCall,
     operand = id,
-  ): Promise<{ recids: string[]; visible: number; total: number }> {
+  ): Promise<PaperIdLookup> {
+    const q = kind === 'texkey' ? `texkey "${id}"` : `${kind}:${operand}`;
     const { hits } = await this.send(
       '/literature',
-      { q: `${kind}:${operand}`, fields: RESOLVE_FIELDS, size: 2 },
+      { q, fields: RESOLVE_FIELDS, size: 2 },
       call,
       'resolvePaper',
       parseSearchEnvelope<RawLiteratureMetadata>,
@@ -781,9 +981,11 @@ export class InspireService {
    * hit, INSPIRE may have merged the record into another and kept N as a
    * redirect, which its search does not follow: the record URL is asked where N
    * went, and the record and availability are read again for the recid it names
-   * (`mergedFrom` then holds N), up to `MAX_MERGE_REDIRECTS` times. `undefined`
-   * when the identifier matches no record. A failed availability lookup degrades
-   * to `hepdata.status: 'lookup_failed'` — except a cancelled call or an
+   * (`mergedFrom` then holds N), up to `MAX_MERGE_REDIRECTS` times. Returns
+   * `{ kind: 'found', ... }` when found, `{ kind: 'unpublished', recid, mergedFrom? }`
+   * when INSPIRE returns HTTP 401 on the record probe, or `{ kind: 'missing' }`
+   * when no record matches. A failed availability lookup degrades to
+   * `hepdata.status: 'lookup_failed'` — except a cancelled call or an
    * input-class rejection, which rethrow — unless `requireHepdata` is set, when it
    * throws its own error once the record is known to exist. Any failure of the
    * resolve, a record read, or a redirect lookup throws.
@@ -792,17 +994,28 @@ export class InspireService {
     paper: string,
     maxAuthors: number,
     call: InspireCall,
-    options: { requireHepdata?: boolean; authorOffset?: number } = {},
-  ): Promise<PaperLookup | undefined> {
+    options: {
+      requireHepdata?: boolean;
+      authorOffset?: number;
+      maxReferences?: number;
+      referenceOffset?: number;
+    } = {},
+  ): Promise<PaperLookupResult> {
     const resolved = await this.resolvePaper(paper, call);
-    if (!resolved) return;
+    if (!resolved) return { kind: 'missing' };
+
+    const maxReferences = options.maxReferences ?? 0;
+    const fields =
+      maxReferences > 0
+        ? `${PAPER_DOSSIER_FIELDS},${PAPER_REFERENCE_FIELDS}`
+        : PAPER_DOSSIER_FIELDS;
 
     let recid = resolved.recid;
     for (let redirects = 0; ; redirects++) {
       const [record, availability] = await Promise.allSettled([
         this.send(
           '/literature',
-          { q: `recid:${recid}`, fields: PAPER_DOSSIER_FIELDS, size: 1 },
+          { q: `recid:${recid}`, fields, size: 1 },
           call,
           'getPaper',
           parseSearchEnvelope<RawLiteratureMetadata>,
@@ -812,25 +1025,22 @@ export class InspireService {
       if (record.status === 'rejected') throw record.reason;
       const [hit] = record.value.hits.hits;
       if (hit) {
-        if (!hit.metadata) return;
+        if (!hit.metadata) return { kind: 'missing' };
         const resolution = {
           resolvedAs: resolved.resolvedAs,
           ...(recid === resolved.recid ? {} : { mergedFrom: resolved.recid }),
         };
+        let hepdata: HepdataAvailability;
+        let hepdataRecordCount: number | undefined;
         if (availability.status === 'rejected') {
           if (options.requireHepdata) throw availability.reason;
-          const failed = this.degradeAvailability(availability.reason, recid, call);
-          return toPaperLookup(
-            hit.metadata,
-            hit.id,
-            resolution,
-            failed,
-            maxAuthors,
-            options.authorOffset,
-          );
+          hepdata = this.degradeAvailability(availability.reason, recid, call);
+        } else {
+          hepdata = availability.value.availability;
+          hepdataRecordCount = availability.value.recordCount;
         }
-        const { availability: hepdata, recordCount } = availability.value;
         return {
+          kind: 'found',
           ...toPaperLookup(
             hit.metadata,
             hit.id,
@@ -838,8 +1048,10 @@ export class InspireService {
             hepdata,
             maxAuthors,
             options.authorOffset,
+            maxReferences,
+            options.referenceOffset,
           ),
-          hepdataRecordCount: recordCount,
+          ...(hepdataRecordCount === undefined ? {} : { hepdataRecordCount }),
         };
       }
       if (redirects === MAX_MERGE_REDIRECTS) {
@@ -847,29 +1059,26 @@ export class InspireService {
           `INSPIRE redirected recid ${resolved.recid} through more than ${MAX_MERGE_REDIRECTS} merged records.`,
         );
       }
-      const survivor = await this.mergedInto(recid, call);
-      if (survivor === undefined) return;
-      recid = survivor;
+      const probe = await this.probeLiteratureRecid(recid, call);
+      if (probe.kind === 'redirect') {
+        recid = probe.recid;
+        continue;
+      }
+      if (probe.kind === 'unpublished') {
+        return {
+          kind: 'unpublished',
+          recid,
+          ...(recid === resolved.recid ? {} : { mergedFrom: resolved.recid }),
+        };
+      }
+      if (probe.kind === 'unindexed') {
+        call.ctx.log.warning(
+          'INSPIRE serves a recid its search does not return; reporting it as not found',
+          { recid },
+        );
+      }
+      return { kind: 'missing' };
     }
-  }
-
-  /**
-   * Where INSPIRE sends a recid its search does not return: `GET
-   * /literature/<recid>` with redirects not followed. A merged record answers with
-   * a redirect to the record it was merged into, whose recid is returned. A recid
-   * INSPIRE does not hold (404) or has deleted (410) gives `undefined`, and so does
-   * one it serves (200) although its search returns nothing, which is logged.
-   */
-  private async mergedInto(recid: string, call: InspireCall): Promise<string | undefined> {
-    const probe = await this.probeLiteratureRecid(recid, call);
-    if (probe.kind === 'redirect') return probe.recid;
-    if (probe.kind === 'unindexed') {
-      call.ctx.log.warning(
-        'INSPIRE serves a recid its search does not return; reporting it as not found',
-        { recid },
-      );
-    }
-    return;
   }
 
   private probeLiteratureRecid(recid: string, call: InspireCall): Promise<RecidProbe> {
@@ -888,9 +1097,12 @@ export class InspireService {
         if (response.status === 200) {
           return { kind: 'unindexed' };
         }
+        if (response.status === 401) {
+          return { kind: 'unpublished' };
+        }
         return { kind: 'missing' };
       },
-      { accept: [200, ...REDIRECT_STATUSES, 404, 410, 429], redirect: 'manual' },
+      { exchange: { accept: [200, ...REDIRECT_STATUSES, 401, 404, 410, 429], redirect: 'manual' } },
     );
   }
 
@@ -945,28 +1157,42 @@ export class InspireService {
     const firstPage = params.page === 1;
     const probe = firstPage && params.size < MAX_PAGE_SIZE;
     const filters = facetParams(params);
-    const exportPage = this.send(
-      '/literature',
-      {
-        q: params.query,
-        sort: sortParam(params.sort),
-        size: probe ? params.size + 1 : params.size,
-        page: firstPage ? undefined : params.page,
-        format: params.format,
-        ...filters,
-      },
-      call,
-      'exportCitations',
-      parseExportText,
-    ).then((text) => splitCitationEntries(text, params.format));
+    const requestExport = (exportCall: InspireCall) =>
+      this.send(
+        '/literature',
+        {
+          q: params.query,
+          sort: sortParam(params.sort),
+          size: probe ? params.size + 1 : params.size,
+          page: firstPage ? undefined : params.page,
+          format: params.format,
+          ...filters,
+        },
+        exportCall,
+        'exportCitations',
+        parseExportText,
+        { mapAttemptError: (error) => mapExportSlowError(error, params.size) },
+      ).then((text) => splitCitationEntries(text, params.format));
+
     if (probe && Object.keys(filters).length === 0) {
-      const entries = await exportPage;
+      const entries = await requestExport(call);
       return { entries: entries.slice(0, params.size), truncated: entries.length > params.size };
     }
 
+    const siblingCut = new AbortController();
+    const siblingCall: InspireCall = {
+      ...call,
+      signal: call.signal ? AbortSignal.any([call.signal, siblingCut.signal]) : siblingCut.signal,
+    };
     const [page, total] = await Promise.all([
-      exportPage,
-      this.literatureTotal(params, call, 'exportCitationsTotal'),
+      requestExport(siblingCall).catch((error: unknown) => {
+        siblingCut.abort();
+        throw error;
+      }),
+      this.literatureTotal(params, siblingCall, 'exportCitationsTotal').catch((error: unknown) => {
+        siblingCut.abort();
+        throw error;
+      }),
     ]);
     const offset = (params.page - 1) * params.size;
     return {
@@ -1088,7 +1314,7 @@ export class InspireService {
         },
       ),
       // Time spent waiting at the gate comes out of the series' own budget.
-      this.seriesGate.run(
+      this.optionalFacetGate.run(
         () =>
           this.send(
             '/literature/facets',
@@ -1133,9 +1359,10 @@ export class InspireService {
   // ─── Experiments ──────────────────────────────────────────────────────────
 
   /**
-   * One page of experiments, collaborations, and facilities by free text; a
-   * query of digits only is a recid (`control_number:<n>` — digits as free text
-   * match nothing). `hasMore` is INSPIRE's `links.next`.
+   * One page of experiments, collaborations, and facilities: digits alone look
+   * up a recid (`control_number:N`), multi-entry `legacy_name:"…"` / recid `OR`
+   * lists normalize bare recids and `OR`, and accented Latin free text searches
+   * both the original and ASCII-folded forms. `hasMore` is INSPIRE's `links.next`.
    */
   async searchExperiments(
     params: ExperimentSearchParams,
@@ -1144,7 +1371,7 @@ export class InspireService {
     const envelope = await this.send(
       '/experiments',
       {
-        q: recidOrTextQuery(params.query),
+        q: prepareNamedSearchQuery(params.query, 'legacy_name').q,
         fields: EXPERIMENT_FIELDS,
         size: params.size,
         page: params.page,
@@ -1163,10 +1390,10 @@ export class InspireService {
   // ─── Institutions ─────────────────────────────────────────────────────────
 
   /**
-   * One page of institution records in INSPIRE's order. A query of digits only
-   * is a recid (`control_number:<n>`); anything else is sent as written, so
-   * `legacy_ICN:"NAME"` matches one recorded name exactly. `hasMore` is
-   * INSPIRE's `links.next`.
+   * One page of institution records in INSPIRE's order: digits alone look up a
+   * recid (`control_number:N`), multi-entry `legacy_ICN:"…"` / recid `OR` lists
+   * normalize bare recids and `OR`, and accented Latin free text searches both
+   * the original and ASCII-folded forms. `hasMore` is INSPIRE's `links.next`.
    */
   async searchInstitutions(
     params: InstitutionSearchParams,
@@ -1175,7 +1402,7 @@ export class InspireService {
     const envelope = await this.send(
       '/institutions',
       {
-        q: recidOrTextQuery(params.query),
+        q: prepareNamedSearchQuery(params.query, 'legacy_ICN').q,
         fields: INSTITUTION_FIELDS,
         size: params.size,
         page: params.page,
@@ -1224,15 +1451,16 @@ export class InspireService {
     call: InspireCall,
     operation: string,
     parse: (text: string) => T,
+    options?: RequestOptions,
   ): Promise<T> {
-    return this.request(path, params, call, operation, (response) => parse(response.text));
+    return this.request(path, params, call, operation, (response) => parse(response.text), options);
   }
 
   /**
    * One INSPIRE request inside the call's budget: retry (outside) around the
    * pacer (inside) around fetch + status mapping, with `read` inside the retry
-   * so an unreadable response is retried like a failed fetch. `exchange` sets the
-   * statuses returned to `read` and whether redirects are followed.
+   * so an unreadable response is retried like a failed fetch. `options.exchange`
+   * sets the statuses returned to `read` and whether redirects are followed.
    */
   private request<T>(
     path: InspirePath,
@@ -1240,8 +1468,10 @@ export class InspireService {
     call: InspireCall,
     operation: string,
     read: (response: BoundedResponse) => T,
-    exchange: ExchangeOptions = SEARCH_EXCHANGE,
+    options: RequestOptions = {},
   ): Promise<T> {
+    const exchange = options.exchange ?? SEARCH_EXCHANGE;
+    const attemptTimeoutMs = options.attemptTimeoutMs ?? ATTEMPT_TIMEOUT_MS;
     const remainingMs = call.deadline - Date.now();
     if (remainingMs <= 0) {
       return Promise.reject(
@@ -1258,14 +1488,26 @@ export class InspireService {
     call.ctx.log.debug('INSPIRE request', { inspireOperation: operation, path });
     return withRetry(
       async (attempt) => {
-        const response = await this.pacer.run(
-          (signal) => this.exchange(url, signal, call.deadline, exchange),
-          {
-            signal: attempt.signal,
-            maxWaitMs: attempt.remainingMs,
-          },
-        );
-        return read(response);
+        try {
+          const response = await this.pacer.run(
+            (signal) => this.exchange(url, signal, call.deadline, exchange, attemptTimeoutMs),
+            {
+              signal: attempt.signal,
+              maxWaitMs: attempt.remainingMs,
+            },
+          );
+          return read(response);
+        } catch (error) {
+          if (
+            options.mapAttemptError &&
+            !call.ctx.signal.aborted &&
+            !call.signal?.aborted &&
+            !attempt.signal.aborted
+          ) {
+            throw options.mapAttemptError(error);
+          }
+          throw error;
+        }
       },
       {
         operation: `InspireService.${operation}`,
@@ -1273,7 +1515,7 @@ export class InspireService {
         // An abandoned request is a caller abort to withRetry: no retry, and the pacer frees its slot.
         signal: call.signal ? AbortSignal.any([call.ctx.signal, call.signal]) : call.ctx.signal,
         deadlineMs: remainingMs,
-        maxRetries: 2,
+        maxRetries: options.maxRetries ?? 2,
         baseDelayMs: 1_000,
       },
     );
@@ -1285,6 +1527,7 @@ export class InspireService {
     signal: AbortSignal,
     deadline: number,
     { accept, redirect }: ExchangeOptions,
+    attemptTimeoutMs = ATTEMPT_TIMEOUT_MS,
   ): Promise<BoundedResponse> {
     const response = await fetchBounded(url, {
       accept,
@@ -1294,7 +1537,7 @@ export class InspireService {
       redirect,
       service: 'INSPIRE',
       signal,
-      timeoutMs: Math.max(1, Math.min(ATTEMPT_TIMEOUT_MS, deadline - Date.now())),
+      timeoutMs: Math.max(1, Math.min(attemptTimeoutMs, deadline - Date.now())),
     });
     if (response.status === 400) {
       const message = upstreamMessage(response.text);

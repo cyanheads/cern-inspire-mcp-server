@@ -42,9 +42,11 @@ import {
   literatureMetadata,
   literaturePage,
   MALDACENA,
+  MATERIAL_PAPERS,
   mergedRecidResponse,
   notFoundBody,
   omit,
+  REFERENCE_PAPERS,
   rateLimitResponse,
   searchBody,
   sparseLiteratureMetadata,
@@ -52,6 +54,7 @@ import {
   THESES,
   TWO_RECORD_PAPERS,
   TWO_VERSION_DOIS,
+  WITHDRAWN_PAPERS,
 } from '../fixtures/inspire-upstream.js';
 import {
   type ServiceHarness,
@@ -196,7 +199,7 @@ describe('contributors and attached documents', () => {
 /** The resolve request (the recid plus the identifiers it is checked against), when the call made one. */
 const resolveRequest = () =>
   h.requests.find(
-    (r) => r.params.get('fields') === 'control_number,dois.value,arxiv_eprints.value',
+    (r) => r.params.get('fields') === 'control_number,dois.value,arxiv_eprints.value,texkeys',
   );
 const recordRequest = () => h.requests.find((r) => r.params.get('q')?.startsWith('recid:'));
 const dataRequest = () => h.requests.find((r) => r.path === '/api/data');
@@ -268,6 +271,11 @@ describe('the paper input', () => {
     ['arXiv:HEP-TH/9711200v2', 'hep-th/9711200'],
     ['math.GT/0309136', 'math.GT/0309136'],
     ['MATH.GT/0309136', 'math.GT/0309136'],
+    ['arXiv 1207.7214', '1207.7214'],
+    ['arXiv hep-th/9711200', 'hep-th/9711200'],
+    ['https://arxiv.org/html/2406.17594v1', '2406.17594'],
+    ['https://arxiv.org/abs/1207.7214?context=hep-ex', '1207.7214'],
+    ['http://arxiv.org/abs/1207.7214#abstract', '1207.7214'],
   ];
 
   it.each(ARXIV_FORMS)('resolves %j with q=arxiv:%s', async (paper, bare) => {
@@ -304,6 +312,134 @@ describe('the paper input', () => {
     expect(structured<Dossier>(result)).toMatchObject({ recid: HIGGS.recid, resolvedAs: 'doi' });
     expect(resolveRequest()?.params.get('q')).toBe(`doi:${HIGGS.doi}`);
     expect(h.requests).toHaveLength(3);
+  });
+
+  it('resolves an unstored 10.48550/arXiv DOI via arxiv: fallback in 2 resolve requests with resolvedAs: arxiv', async () => {
+    h.route('/literature', (request) => {
+      const q = new URL(request.url).searchParams.get('q');
+      if (q === 'doi:10.48550/arXiv.1207.7214') {
+        return jsonResponse(
+          literaturePage([
+            literatureMetadata({
+              control_number: Number(HIGGS.recid),
+              dois: [{ value: HIGGS.doi }],
+            }),
+          ]),
+        );
+      }
+      if (q === 'arxiv:1207.7214') {
+        return jsonResponse(
+          literaturePage([literatureMetadata({ arxiv_eprints: [{ value: '1207.7214' }] })]),
+        );
+      }
+      return jsonResponse(literaturePage([dossierMetadata(2)]));
+    });
+    routeData();
+
+    const result = await run({ paper: '10.48550/arXiv.1207.7214' });
+
+    const out = structured<Dossier>(result);
+    expect(out).toMatchObject({ recid: HIGGS.recid, resolvedAs: 'arxiv' });
+    expect(bodyText(result)).toContain('(resolved from arxiv)');
+    expect(
+      h.requests
+        .filter(
+          (r) => r.params.get('fields') === 'control_number,dois.value,arxiv_eprints.value,texkeys',
+        )
+        .map((r) => r.params.get('q')),
+    ).toEqual(['doi:10.48550/arXiv.1207.7214', 'arxiv:1207.7214']);
+  });
+
+  it('resolves a stored 10.48550/arXiv DOI directly as doi in 1 resolve request', async () => {
+    routeResolve(
+      literaturePage([
+        literatureMetadata({
+          control_number: 2687702,
+          dois: [{ value: '10.48550/arxiv.2202.14015' }],
+          arxiv_eprints: [],
+        }),
+      ]),
+    );
+    routeRecord(dossierMetadata(1, { control_number: 2687702 }));
+    routeData();
+
+    const result = await run({ paper: '10.48550/arxiv.2202.14015' });
+
+    expect(structured<Dossier>(result)).toMatchObject({ recid: '2687702', resolvedAs: 'doi' });
+    expect(h.requests).toHaveLength(3);
+  });
+
+  it('fails a fabricated 10.48550/arXiv DOI as paper_not_found in 2 resolve requests', async () => {
+    h.route('/literature', jsonResponse(emptyBody()));
+
+    const result = await run({ paper: '10.48550/arXiv.9999.99999' });
+
+    expect(errorEnvelope(result).data?.reason).toBe('paper_not_found');
+    expect(h.requests.map((r) => r.params.get('q'))).toEqual([
+      'doi:10.48550/arXiv.9999.99999',
+      'arxiv:9999.99999',
+    ]);
+  });
+
+  const TEXKEY_FORMS: [string, string, string, string[]][] = [
+    ['Maldacena:1997re', 'Maldacena:1997re', MALDACENA.recid, ['Maldacena:1997re']],
+    ['texkey:Maldacena:1997re', 'Maldacena:1997re', MALDACENA.recid, ['Maldacena:1997re']],
+    ['texkey Maldacena:1997re', 'Maldacena:1997re', MALDACENA.recid, ['Maldacena:1997re']],
+    ['Aad:2012tfa', 'Aad:2012tfa', HIGGS.recid, ['ATLAS:2012yve', 'Aad:2012tfa']],
+    [
+      'Chatrchyan:2012ufa',
+      'Chatrchyan:2012ufa',
+      '1124338',
+      ['CMS:2012qbp', 'Chatrchyan:2012ufa', 'Chatrchyan:2012xdj'],
+    ],
+    ['de Wit:1984pk', 'de Wit:1984pk', '202378', ['deWit:1984wbb', 'de Wit:1984pk']],
+    ['"de Wit:1984pk"', 'de Wit:1984pk', '202378', ['deWit:1984wbb', 'de Wit:1984pk']],
+    ['texkey "de Wit:1984pk"', 'de Wit:1984pk', '202378', ['deWit:1984wbb', 'de Wit:1984pk']],
+    ["'tHooft:1973jz", "'tHooft:1973jz", '80491', ['tHooft:1973alw', "'tHooft:1973jz"]],
+  ];
+
+  it.each(TEXKEY_FORMS)(
+    'resolves texkey %j with q=texkey "%s" and resolvedAs: texkey in 3 requests',
+    async (paper, bare, recid, texkeys) => {
+      routeResolve(
+        literaturePage([literatureMetadata({ control_number: Number(recid), texkeys })]),
+      );
+      routeRecord(dossierMetadata(2, { control_number: Number(recid), texkeys }));
+      routeData();
+
+      const result = await run({ paper });
+
+      expect(structured<Dossier>(result)).toMatchObject({ recid, resolvedAs: 'texkey', texkeys });
+      expect(bodyText(result)).toContain('(resolved from texkey)');
+      expect(h.requests).toHaveLength(3);
+      expect(h.requests[0]?.params.get('q')).toBe(`texkey "${bare}"`);
+      expect(h.requests[0]?.params.get('fields')).toContain('texkeys');
+    },
+  );
+
+  it.each([
+    ['lowercase miss', 'maldacena:1997re', emptyBody()],
+    ['nonexistent', 'NotARealAuthor:2099zzz', emptyBody()],
+    [
+      'non-carrier',
+      'Maldacena:1997re',
+      literaturePage([literatureMetadata({ control_number: 451647, texkeys: ['Other:1997re'] })]),
+    ],
+    [
+      'ambiguous carriers',
+      'Maldacena:1997re',
+      literaturePage([
+        literatureMetadata({ control_number: 111, texkeys: ['Maldacena:1997re'] }),
+        literatureMetadata({ control_number: 222, texkeys: ['Maldacena:1997re'] }),
+      ]),
+    ],
+  ])('fails %s texkey %j as paper_not_found in 1 request', async (_label, paper, body) => {
+    h.route('/literature', jsonResponse(body));
+
+    const result = await run({ paper });
+
+    expect(errorEnvelope(result).data?.reason).toBe('paper_not_found');
+    expect(h.requests).toHaveLength(1);
   });
 
   it('reads the record under the recid the resolve returned, not the identifier text', async () => {
@@ -1252,6 +1388,65 @@ describe('paper_not_found', () => {
     ]);
   });
 
+  it('fails an unpublished recid (HTTP 401 on record probe) with paper_not_found and the unpublished explanation', async () => {
+    h.route('/literature', jsonResponse(emptyBody()));
+    routeData(emptyBody());
+    h.route(
+      '/literature/1593170',
+      jsonResponse(
+        {
+          message:
+            'The server could not verify that you are authorized to access the URL requested.',
+          status: 401,
+        },
+        { status: 401 },
+      ),
+    );
+
+    const result = await run({ paper: '1593170' });
+
+    const error = expectNotFound(result, '1593170');
+    expect(error.message).toBe(
+      'INSPIRE holds a literature record that it does not publish for recid 1593170.',
+    );
+    expect(fullText(result)).toContain(
+      'INSPIRE holds a literature record that it does not publish for recid 1593170.',
+    );
+    expect(h.requests.map((r) => r.path).sort()).toEqual([
+      '/api/data',
+      '/api/literature',
+      '/api/literature/1593170',
+    ]);
+  });
+
+  it('fails a merged recid whose target is unpublished (301 -> 401) with paper_not_found naming both recids', async () => {
+    h.route('/literature', jsonResponse(emptyBody()));
+    routeData(emptyBody());
+    h.route('/literature/2829718', mergedRecidResponse('1593170'));
+    h.route(
+      '/literature/1593170',
+      jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }),
+    );
+
+    const result = await run({ paper: '2829718' });
+
+    const error = expectNotFound(result, '2829718');
+    expect(error.message).toBe(
+      'INSPIRE holds a literature record that it does not publish for recid 1593170 (merged from recid 2829718).',
+    );
+  });
+
+  it('keeps an HTTP 401 from /literature search as an HTTP error, not paper_not_found', async () => {
+    h.route('/literature', jsonResponse({ message: 'Unauthorized', status: 401 }, { status: 401 }));
+    routeData(emptyBody());
+
+    const result = await runSettled({ paper: '1593170' });
+
+    const error = errorEnvelope(result);
+    expect(error.data?.reason).not.toBe('paper_not_found');
+    expect(error.data?.status).toBe(401);
+  });
+
   it('fails an arXiv ID that resolves to nothing after one request', async () => {
     h.route('/literature', jsonResponse(emptyBody()));
 
@@ -1605,7 +1800,7 @@ describe('the dossier and format() parity', () => {
     expect(text).toContain('- https://example.org/higgs — Project page');
     expect(text).toContain('- https://creativecommons.org/licenses/by/4.0/ (imposed by Publisher)');
     expect(text).toContain(
-      `**Citing papers:** \`refersto:recid:${HIGGS.recid}\` · **References:** \`citedby:recid:${HIGGS.recid}\``,
+      `**Citing papers:** \`refersto:recid:${HIGGS.recid}\` · **References (linked only):** \`citedby:recid:${HIGGS.recid}\``,
     );
   });
 
@@ -1815,6 +2010,8 @@ describe('the dossier and format() parity', () => {
               "ATLAS:2012yve",
               "Aad:2012tfa"
             ],
+            "notes": [],
+            "relatedRecords": [],
             "documents": [],
             "urls": [
               {
@@ -1844,7 +2041,7 @@ describe('the dossier and format() parity', () => {
             "cap": 25
           },
           "content": [
-            "## Observation of a new particle in the search for the Standard Model Higgs boson\\n**recid:** 1124337 (resolved from recid) · **INSPIRE:** https://inspirehep.net/literature/1124337\\n**Date:** 2012-09-17 · **Preprint date:** 2012-07-31 · **Publication date:** 2012-09-17\\n**Citations:** 12345 (11800 without self-citations)\\n**Document types:** article, published · **Refereed:** yes · **Citeable:** yes · **Core:** yes · **Pages:** 29\\n**arXiv:** 1207.7214 (hep-ex) · **DOIs:** 10.1016/j.physletb.2012.08.020 · **Report numbers:** CERN-PH-EP-2012-218\\n**Subjects:** Experiment-HEP\\n**Collaborations:** ATLAS, CMS\\n**Experiments:** CERN-LHC-ATLAS (experiment recid 1108541)\\n**Alternate titles:** Observation of a new boson at a mass of 125 GeV\\n\\n### Publication\\n- Phys.Lett.B 716 (2012) 1-29\\n- Eur.Phys.J.C 99 (2020) article 012345\\n- Proceedings of a workshop\\n\\n### Abstract (source: arXiv)\\n> Preprint abstract of the Higgs search.\\n\\n### Contributors (2 shown of 2)\\n**Author offset:** 0 · **Positions:** 1–2\\n- **Doe, Jane 1** (author recid 2000000 · BAI Jane.Doe.1) — Example Institute\\n- **Doe, Jane 2** (author recid 2000001 · BAI Jane.Doe.2) — Example Institute\\n\\n**Keywords:** Higgs particle\\n\\n**Texkeys:** ATLAS:2012yve, Aad:2012tfa\\n\\n### Links\\n- https://example.org/higgs — Project page\\n\\n### Licenses\\n- https://creativecommons.org/licenses/by/4.0/ (imposed by Publisher)\\n\\n### HEPData\\n**Status:** available — HEPData holds numerical tables for this paper\\n**Record DOI:** 10.17182/hepdata.89456 · **Latest version:** 2 · **Tables:** 3 · **INSPIRE data recid:** 1860001\\n**Record page:** https://www.hepdata.net/record/89456\\n\\n### Follow-up queries\\n**Citing papers:** \`refersto:recid:1124337\` · **References:** \`citedby:recid:1124337\` (pass to cern_inspire_search_literature)",
+            "## Observation of a new particle in the search for the Standard Model Higgs boson\\n**recid:** 1124337 (resolved from recid) · **INSPIRE:** https://inspirehep.net/literature/1124337\\n**Date:** 2012-09-17 · **Preprint date:** 2012-07-31 · **Publication date:** 2012-09-17\\n**Citations:** 12345 (11800 without self-citations)\\n**Document types:** article, published · **Refereed:** yes · **Citeable:** yes · **Core:** yes · **Pages:** 29\\n**arXiv:** 1207.7214 (hep-ex) · **DOIs:** 10.1016/j.physletb.2012.08.020 · **Report numbers:** CERN-PH-EP-2012-218\\n**Subjects:** Experiment-HEP\\n**Collaborations:** ATLAS, CMS\\n**Experiments:** CERN-LHC-ATLAS (experiment recid 1108541)\\n**Alternate titles:** Observation of a new boson at a mass of 125 GeV\\n\\n### Publication\\n- Phys.Lett.B 716 (2012) 1-29\\n- Eur.Phys.J.C 99 (2020) article 012345\\n- Proceedings of a workshop\\n\\n### Abstract (source: arXiv)\\n> Preprint abstract of the Higgs search.\\n\\n### Contributors (2 shown of 2)\\n**Author offset:** 0 · **Positions:** 1–2\\n- **Doe, Jane 1** (author recid 2000000 · BAI Jane.Doe.1) — Example Institute\\n- **Doe, Jane 2** (author recid 2000001 · BAI Jane.Doe.2) — Example Institute\\n\\n**Keywords:** Higgs particle\\n\\n**Texkeys:** ATLAS:2012yve, Aad:2012tfa\\n\\n### Links\\n- https://example.org/higgs — Project page\\n\\n### Licenses\\n- https://creativecommons.org/licenses/by/4.0/ (imposed by Publisher)\\n\\n### HEPData\\n**Status:** available — HEPData holds numerical tables for this paper\\n**Record DOI:** 10.17182/hepdata.89456 · **Latest version:** 2 · **Tables:** 3 · **INSPIRE data recid:** 1860001\\n**Record page:** https://www.hepdata.net/record/89456\\n\\n### Follow-up queries\\n**Citing papers:** \`refersto:recid:1124337\` · **References (linked only):** \`citedby:recid:1124337\` (pass to cern_inspire_search_literature)",
             "\\n\\n**truncated:** false\\n**shown:** 2\\n**cap:** 25"
           ]
         },
@@ -1875,6 +2072,8 @@ describe('the dossier and format() parity', () => {
             ],
             "citationCount": 0,
             "texkeys": [],
+            "notes": [],
+            "relatedRecords": [],
             "documents": [],
             "urls": [],
             "licenses": [],
@@ -1889,7 +2088,7 @@ describe('the dossier and format() parity', () => {
             "cap": 25
           },
           "content": [
-            "## Partial symmetries of weak interactions\\n**recid:** 1000 (resolved from recid) · **INSPIRE:** https://inspirehep.net/literature/1000\\n**Date:** 1961\\n**Citations:** 0\\n**Document types:** article\\n\\n### Publication\\n- (1961)\\n\\n### Contributors (0 shown of 0)\\n**Author offset:** 0\\n\\n### HEPData\\n**Status:** none — HEPData holds no record for this paper\\n\\n### Follow-up queries\\n**Citing papers:** \`refersto:recid:1000\` · **References:** \`citedby:recid:1000\` (pass to cern_inspire_search_literature)",
+            "## Partial symmetries of weak interactions\\n**recid:** 1000 (resolved from recid) · **INSPIRE:** https://inspirehep.net/literature/1000\\n**Date:** 1961\\n**Citations:** 0\\n**Document types:** article\\n\\n### Publication\\n- (1961)\\n\\n### Contributors (0 shown of 0)\\n**Author offset:** 0\\n\\n### HEPData\\n**Status:** none — HEPData holds no record for this paper\\n\\n### Follow-up queries\\n**Citing papers:** \`refersto:recid:1000\` · **References (linked only):** \`citedby:recid:1000\` (pass to cern_inspire_search_literature)",
             "\\n\\n**truncated:** false\\n**shown:** 0\\n**cap:** 25"
           ]
         },
@@ -1935,6 +2134,8 @@ describe('the dossier and format() parity', () => {
             "documentTypes": [],
             "citationCount": 0,
             "texkeys": [],
+            "notes": [],
+            "relatedRecords": [],
             "documents": [
               {
                 "url": "https://inspirehep.net/files/357195b6adc92a693a72ec7c49bb90df",
@@ -1955,7 +2156,7 @@ describe('the dossier and format() parity', () => {
             "cap": 25
           },
           "content": [
-            "## (untitled)\\n**recid:** 1500425 (resolved from recid) · **INSPIRE:** https://inspirehep.net/literature/1500425\\n**Citations:** 0\\n\\n### Contributors (3 shown of 3)\\n**Author offset:** 0 · **Positions:** 1–3\\n- **Dahmke, Stefan K.G.** — roles: editor\\n- **Meyer, Mikko** — roles: editor\\n- **Vanhoefer, Laura** — roles: editor\\n\\n### Attached documents\\n- [fulltext.pdf](<https://inspirehep.net/files/357195b6adc92a693a72ec7c49bb90df>) — filename: fulltext.pdf · fulltext: yes\\n\\n### HEPData\\n**Status:** none — HEPData holds no record for this paper\\n\\n### Follow-up queries\\n**Citing papers:** \`refersto:recid:1500425\` · **References:** \`citedby:recid:1500425\` (pass to cern_inspire_search_literature)",
+            "## (untitled)\\n**recid:** 1500425 (resolved from recid) · **INSPIRE:** https://inspirehep.net/literature/1500425\\n**Citations:** 0\\n\\n### Contributors (3 shown of 3)\\n**Author offset:** 0 · **Positions:** 1–3\\n- **Dahmke, Stefan K.G.** — roles: editor\\n- **Meyer, Mikko** — roles: editor\\n- **Vanhoefer, Laura** — roles: editor\\n\\n### Attached documents\\n- [fulltext.pdf](<https://inspirehep.net/files/357195b6adc92a693a72ec7c49bb90df>) — filename: fulltext.pdf · fulltext: yes\\n\\n### HEPData\\n**Status:** none — HEPData holds no record for this paper\\n\\n### Follow-up queries\\n**Citing papers:** \`refersto:recid:1500425\` · **References (linked only):** \`citedby:recid:1500425\` (pass to cern_inspire_search_literature)",
             "\\n\\n**truncated:** false\\n**shown:** 3\\n**cap:** 25"
           ]
         }
@@ -2225,6 +2426,128 @@ describe('thesis supervisors, thesis details, and conference links', () => {
       '### Follow-up queries',
     ]);
     expect(text).toContain('- \\# Forged heading INJECTED # heading');
+  });
+});
+
+describe('withdrawn status, public notes, related records, and material labels (#38, #39)', () => {
+  it('renders withdrawn on the recid line, public notes, and related records for 633725 without saying retracted', async () => {
+    routeRecord(WITHDRAWN_PAPERS.rhic633725);
+    routeData(emptyBody());
+
+    const result = await run({ paper: '633725' });
+
+    const out = structured<Dossier>(result);
+    expect(out).toEqual(expect.schemaMatching(getPaperTool.output));
+    expect(out.withdrawn).toBe(true);
+    expect(out.notes).toEqual([
+      {
+        text: 'Please note that the charged pion results from Au+Au collisions at sqrt{s_{NN}}=130 GeV at RHIC presented in this manuscript are superseded by the new results in a more comprehensive analysis. The paper reference is arXiv:0808.2041',
+      },
+    ]);
+    expect(out.relatedRecords).toEqual([{ recid: '793126', relation: 'successor' }]);
+    const text = bodyText(result);
+    expect(text).toContain(
+      '**recid:** 633725 (resolved from recid) · **Status:** withdrawn · **INSPIRE:** https://inspirehep.net/literature/633725',
+    );
+    expect(text.toLowerCase()).not.toContain('retracted');
+    expect(text).toContain('### Public notes');
+    expect(text).toContain('superseded by the new results');
+    expect(text).toContain('### Related records\n- successor: recid 793126');
+  });
+
+  it('renders sourced public notes and non-publication DOI materials on 1887326 and 1466282', async () => {
+    routeRecord(WITHDRAWN_PAPERS.frb1887326);
+    routeData(emptyBody());
+    const frb = await run({ paper: '1887326' });
+    const frbOut = structured<Dossier>(frb);
+    expect(frbOut).toEqual(expect.schemaMatching(getPaperTool.output));
+    expect(frbOut.withdrawn).toBe(true);
+    expect(frbOut.notes).toEqual([
+      { text: 'Updated to conform to the accepted version', source: 'arXiv' },
+    ]);
+    expect(frbOut.relatedRecords).toEqual([]);
+    expect(frbOut.doiMaterials).toEqual([
+      { doi: '10.1038/s41586-026-10799-8', material: 'editorial note' },
+    ]);
+    const frbText = bodyText(frb);
+    expect(frbText).toContain('**Status:** withdrawn');
+    expect(frbText).toContain(
+      '### Public notes\n- Updated to conform to the accepted version (source: arXiv)',
+    );
+    expect(frbText).not.toContain('### Related records');
+    expect(frbText).toContain('**DOI materials:** 10.1038/s41586-026-10799-8 (editorial note)');
+
+    h = startHarness();
+    routeRecord(MATERIAL_PAPERS.astrometry1466282);
+    routeData(emptyBody());
+    const astrometry = await run({ paper: '1466282' });
+    const astrometryOut = structured<Dossier>(astrometry);
+    expect(astrometryOut).toEqual(expect.schemaMatching(getPaperTool.output));
+    expect('withdrawn' in astrometryOut).toBe(false);
+    expect(astrometryOut.dois).toEqual([
+      '10.1103/PhysRevD.94.029902',
+      '10.1103/PhysRevD.93.103010',
+    ]);
+    expect(astrometryOut.publications[1]?.material).toBe('erratum');
+    expect(astrometryOut.doiMaterials).toEqual([
+      { doi: '10.1103/PhysRevD.94.029902', material: 'erratum' },
+    ]);
+    const {
+      cap: _cap,
+      shown: _shown,
+      truncated: _truncated,
+      notice: _notice,
+      ...dossier
+    } = astrometryOut;
+    const astrometryText = bodyText(astrometry);
+    for (const leaf of leaves(dossier)) expect(astrometryText).toContain(String(leaf));
+    expect(astrometryText).toContain('**DOI materials:** 10.1103/PhysRevD.94.029902 (erratum)');
+    expect(astrometryText).toContain('- Phys.Rev.D 94 (2016) article 029902 · material: erratum');
+  });
+
+  it('neutralizes markdown injection in public notes, related record relations, publication material, and DOI material', async () => {
+    routeRecord(
+      dossierMetadata(1, {
+        public_notes: [
+          { value: '# Forged heading\nrest [click](http://evil)', source: 'arXiv\n# bad' },
+          { value: '1. Ordered item' },
+        ],
+        related_records: [
+          {
+            record: { $ref: 'https://inspirehep.net/api/literature/793126' },
+            relation: '# forged_rel\nline2',
+          },
+          { record: { $ref: 'https://inspirehep.net/api/literature/793127' } },
+        ],
+        publication_info: [{ journal_title: 'Phys.Rev.D', material: 'erratum\n# forged_mat' }],
+        dois: [{ value: '10.1103/PhysRevD.94.029902', material: 'erratum\n# forged_doi_mat' }],
+      }),
+    );
+    routeData(emptyBody());
+
+    const result = await run({ paper: HIGGS.recid });
+    const text = bodyText(result);
+    const body = text.split('\n');
+    expect(body.filter((line) => line.startsWith('#'))).toEqual([
+      '## Observation of a new particle in the search for the Standard Model Higgs boson with the ATLAS detector at the LHC',
+      '### Publication',
+      '### Abstract (source: arXiv)',
+      '### Public notes',
+      '### Related records',
+      '### Contributors (1 shown of 1)',
+      '### HEPData',
+      '### Follow-up queries',
+    ]);
+    expect(body).toContain(
+      '- \\# Forged heading rest \\[click\\](http://evil) (source: arXiv # bad)',
+    );
+    expect(body).toContain('- 1\\. Ordered item');
+    expect(body).toContain('- \\# forged_rel line2: recid 793126');
+    expect(body).toContain('- recid 793127');
+    expect(text).toContain('- Phys.Rev.D · material: erratum # forged_mat');
+    expect(text).toContain(
+      '**DOI materials:** 10.1103/PhysRevD.94.029902 (erratum # forged_doi_mat)',
+    );
   });
 });
 
@@ -2620,6 +2943,294 @@ describe('next-step descriptions', () => {
 
     expect(description).toContain('INSPIRE experiment record ID');
     expect(description).toContain('cern_inspire_search_experiments');
+  });
+
+  it('clarifies in referencesQuery description that citedby returns linked references only', () => {
+    const description = paperDossierSchema.shape.referencesQuery.description ?? '';
+
+    expect(description).toMatch(/linked/i);
+    expect(description).toContain('max_references');
+  });
+});
+
+describe('max_references and reference_offset (#46)', () => {
+  it('characterizes pre-change default: omits all five reference fields and requests no references.* when max_references is omitted or 0', async () => {
+    for (const input of [
+      { paper: '9159' },
+      { paper: '9159', max_references: 0 },
+      { paper: '9159', max_references: '' },
+    ]) {
+      h = startHarness();
+      routeRecord(REFERENCE_PAPERS.eightfold9159);
+      routeData(emptyBody());
+
+      const result = await runRaw(input);
+      const out = structured<Dossier>(result);
+
+      expect(recordRequest()?.params.get('fields')).not.toContain('references');
+      expect('references' in out).toBe(false);
+      expect('referenceCount' in out).toBe(false);
+      expect('linkedReferenceCount' in out).toBe(false);
+      expect('referenceOffset' in out).toBe(false);
+      expect('nextReferenceOffset' in out).toBe(false);
+      expect(bodyText(result)).not.toContain('### References');
+      expect(h.requests).toHaveLength(2);
+    }
+  });
+
+  it('advertises max_references and reference_offset as nonnegative integers with default 0 and no 5000 schema maximum', () => {
+    const schema = z.toJSONSchema(getPaperTool.input, { io: 'input' });
+    expect(schema.properties?.max_references).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      default: 0,
+      maximum: Number.MAX_SAFE_INTEGER,
+    });
+    expect(schema.properties?.reference_offset).toMatchObject({
+      type: 'integer',
+      minimum: 0,
+      default: 0,
+    });
+    expect(getPaperTool.input.safeParse({ paper: '9159', max_references: 6_000 }).success).toBe(
+      true,
+    );
+  });
+
+  it.each([-1, 1.5, '10', {}])(
+    'rejects invalid max_references %s and reference_offset %s before calling INSPIRE',
+    async (bad) => {
+      for (const input of [
+        { paper: '9159', max_references: bad },
+        { paper: '9159', reference_offset: bad },
+      ]) {
+        const result = await runRaw(input);
+        expect(errorEnvelope(result).code).toBe(JsonRpcErrorCode.InvalidParams);
+      }
+      expect(h.requests).toHaveLength(0);
+    },
+  );
+
+  it('returns all 36 captured references of recid 9159 in 1 /literature request with contributor enrichment untouched', async () => {
+    routeRecord(REFERENCE_PAPERS.eightfold9159);
+    routeData(emptyBody());
+
+    const result = await runRaw({ paper: '9159', max_references: 50 });
+    const out = structured<Dossier>(result);
+
+    expect(out).toEqual(expect.schemaMatching(getPaperTool.output));
+    expect(h.requests).toHaveLength(2);
+    expect(out).toMatchObject({
+      recid: '9159',
+      referenceCount: 36,
+      linkedReferenceCount: 23,
+      referenceOffset: 0,
+      truncated: false,
+      shown: 0,
+      cap: 25,
+    });
+    expect('nextReferenceOffset' in out).toBe(false);
+    expect(out.references).toHaveLength(36);
+    expect(out.references?.filter((r) => r.recid !== undefined)).toHaveLength(23);
+    expect(out.references?.filter((r) => r.recid === undefined)).toHaveLength(13);
+    expect(out.notice).toBeUndefined();
+    const text = bodyText(result);
+    expect(text).toContain('### References (36 shown of 36; 23 linked)');
+    expect(text).toContain('**Reference offset:** 0 · **Positions:** 1–36');
+    expect(text).toContain('**References (linked only):** `citedby:recid:9159`');
+  });
+
+  it('clamps max_references > 5000 to 5000 with notice even on 0-ref 2802028 and never advises > 5000', async () => {
+    routeRecord(REFERENCE_PAPERS.zeroRefs2802028);
+    routeData(emptyBody());
+
+    const zeroResult = await runRaw({ paper: '2802028', max_references: 6_000 });
+    const zeroOut = structured<Dossier>(zeroResult);
+    expect(zeroOut).toMatchObject({
+      recid: '2802028',
+      referenceCount: 0,
+      linkedReferenceCount: 0,
+      referenceOffset: 0,
+      references: [],
+      notice: 'max_references 6000 reduced to 5000.',
+    });
+    expect('nextReferenceOffset' in zeroOut).toBe(false);
+    expect(fullText(zeroResult)).toContain('max_references 6000 reduced to 5000.');
+
+    // On a 5,001-reference record with max_references: 6000, slice is 5,000 and continuation never advises > 5000
+    h = startHarness();
+    const manyRefs = Array.from({ length: 5_001 }, (_, i) => ({
+      reference: { label: String(i + 1), misc: [`Ref ${i + 1}`] },
+    }));
+    routeRecord(dossierMetadata(1, { references: manyRefs }));
+    routeData(emptyBody());
+
+    const largeResult = await runRaw({ paper: HIGGS.recid, max_references: 6_000 });
+    const largeOut = structured<Dossier>(largeResult);
+    expect(largeOut.referenceCount).toBe(5_001);
+    expect(largeOut.linkedReferenceCount).toBe(0);
+    expect(largeOut.references).toHaveLength(5_000);
+    expect(largeOut.nextReferenceOffset).toBe(5_000);
+    expect(largeOut.truncated).toBe(false);
+    expect(largeOut.notice).toContain('max_references 6000 reduced to 5000.');
+    expect(largeOut.notice).toContain('reference_offset 5000 and max_references 5000 to continue.');
+    expect(largeOut.notice).not.toContain('raise max_references');
+  });
+
+  it('pages references with continuation and exhausted-offset notices, and advises positive max_references when offset > 0 with budget 0', async () => {
+    // Continuation page
+    routeRecord(REFERENCE_PAPERS.eightfold9159);
+    routeData(emptyBody());
+    const page1 = await runRaw({ paper: '9159', max_references: 10, reference_offset: 0 });
+    const out1 = structured<Dossier>(page1);
+    expect(out1.references).toHaveLength(10);
+    expect(out1.nextReferenceOffset).toBe(10);
+    expect(out1.notice).toContain('Showing references 1–10 of 36');
+    expect(out1.notice).toContain('reference_offset 10 and max_references 10 to continue');
+    expect(out1.notice).toContain('up to 5000');
+    expect(bodyText(page1)).toContain('**Next reference offset:** 10');
+
+    // Exhausted offset on non-empty reference list
+    h = startHarness();
+    routeRecord(REFERENCE_PAPERS.eightfold9159);
+    routeData(emptyBody());
+    const past = await runRaw({ paper: '9159', max_references: 10, reference_offset: 36 });
+    const pastOut = structured<Dossier>(past);
+    expect(pastOut.references).toEqual([]);
+    expect('nextReferenceOffset' in pastOut).toBe(false);
+    expect(pastOut.notice).toContain(
+      'Reference list exhausted at reference_offset 36; 36 references',
+    );
+
+    // Exhausted offset on 0-ref record
+    h = startHarness();
+    routeRecord(REFERENCE_PAPERS.zeroRefs2802028);
+    routeData(emptyBody());
+    const pastZero = await runRaw({ paper: '2802028', max_references: 10, reference_offset: 5 });
+    const pastZeroOut = structured<Dossier>(pastZero);
+    expect(pastZeroOut.references).toEqual([]);
+    expect(pastZeroOut.notice).toContain(
+      'Reference list exhausted at reference_offset 5; 0 references',
+    );
+
+    // reference_offset > 0 with max_references === 0
+    h = startHarness();
+    routeRecord(REFERENCE_PAPERS.eightfold9159);
+    routeData(emptyBody());
+    const zeroBudget = await runRaw({ paper: '9159', max_references: 0, reference_offset: 10 });
+    const zeroBudgetOut = structured<Dossier>(zeroBudget);
+    expect(recordRequest()?.params.get('fields')).not.toContain('references');
+    expect('references' in zeroBudgetOut).toBe(false);
+    expect(zeroBudgetOut.notice).toContain('positive max_references');
+  });
+
+  it('renders every PaperReference field in format() with full structuredContent parity and markdown safety', async () => {
+    routeRecord({
+      ...REFERENCE_PAPERS.quantPhEdgeCases,
+      references: [
+        ...(REFERENCE_PAPERS.eightfold9159.references?.slice(0, 1) ?? []),
+        ...(REFERENCE_PAPERS.quantPhEdgeCases.references ?? []),
+      ],
+    });
+    routeData(emptyBody());
+
+    const result = await runRaw({ paper: '2946091', max_references: 6, reference_offset: 0 });
+    const out = structured<Dossier>(result);
+    expect(out).toEqual(expect.schemaMatching(getPaperTool.output));
+    const { truncated: _t, shown: _s, cap: _c, notice: _n, ...dossier } = out;
+    const text = bodyText(result);
+    for (const leaf of leaves(dossier)) expect(text).toContain(String(leaf));
+    expect(text).toContain('Phys.Rev. 125 1067');
+    expect(text).toContain('### References (6 shown of 7; 2 linked)');
+    expect(text).toContain('**Next reference offset:** 6');
+    expect(fullText(result)).toContain(out.notice ?? '');
+
+    // Markdown / injection safety + identifier preservation on reference fields
+    h = startHarness();
+    routeRecord(
+      dossierMetadata(1, {
+        references: [
+          {
+            reference: {
+              title: { title: '# Forged heading\r\nINJECTED [link](http://evil) <img src=x>' },
+              authors: [{ full_name: 'Doe, J.\r\nINJECTED' }],
+              publication_info: { pubinfo_freetext: '1. Pub\r\nINJECTED' },
+              dois: ['10.1234/ref_(1)_*'],
+              arxiv_eprint: '2501.00001_v1',
+              isbn: '978-0-12-345678-9',
+              report_numbers: ['CERN-REF-*'],
+              urls: [{ value: 'https://example.org/ref[1]|a b' }],
+              misc: ['Note\r\nINJECTED'],
+            },
+          },
+          {
+            reference: {
+              title: { title: '# Forged heading' },
+            },
+          },
+          {
+            reference: {
+              title: { title: '```' },
+            },
+          },
+        ],
+      }),
+    );
+    routeData(emptyBody());
+
+    const safeResult = await runRaw({ paper: HIGGS.recid, max_references: 10 });
+    const safeText = bodyText(safeResult);
+    expect(safeText).not.toMatch(/^INJECTED/m);
+    expect(safeText).not.toContain('<img');
+    expect(safeText).toContain(
+      '- Doe, J. INJECTED · # Forged heading INJECTED \\[link\\](http://evil) &lt;img src=x&gt;',
+    );
+    expect(safeText).toContain('DOI 10.1234/ref_(1)_*');
+    expect(safeText).toContain('arXiv:2501.00001_v1');
+    expect(safeText).toContain('report CERN-REF-*');
+    expect(safeText).toContain('https://example.org/ref%5B1%5D%7Ca%20b');
+    expect(safeText).toContain('- \\# Forged heading');
+    expect(safeText).toContain('- \\```');
+  });
+
+  it('composes reference clamping and continuation notices with contributor truncation, merged recid, and HEPData failure', async () => {
+    h.route('/literature', (request) => {
+      const q = new URL(request.url).searchParams.get('q');
+      return jsonResponse(
+        q === `recid:${HIGGS.recid}`
+          ? literaturePage([
+              dossierMetadata(10, {
+                references: REFERENCE_PAPERS.eightfold9159.references,
+              }),
+            ])
+          : emptyBody(),
+      );
+    });
+    h.route('/literature/99999', mergedRecidResponse(HIGGS.recid));
+    h.route('/data', jsonResponse(notFoundBody(), { status: 404 }));
+
+    const result = await run({
+      paper: '99999',
+      max_authors: 2,
+      max_references: 10,
+      reference_offset: 0,
+    });
+    const out = structured<Dossier>(result);
+
+    expect(out).toMatchObject({
+      recid: HIGGS.recid,
+      mergedFrom: '99999',
+      truncated: true,
+      shown: 2,
+      cap: 2,
+      referenceCount: 36,
+      linkedReferenceCount: 23,
+      nextReferenceOffset: 10,
+    });
+    expect(out.notice).toContain('merged recid 99999');
+    expect(out.notice).toContain('Showing positions 1–2 of 10 available contributors');
+    expect(out.notice).toContain('Showing references 1–10 of 36');
+    expect(out.notice).toContain('HEPData availability could not be checked');
+    expect(fullText(result)).toContain(out.notice);
   });
 });
 

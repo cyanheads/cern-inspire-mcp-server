@@ -346,14 +346,16 @@ describe('institution search routes', () => {
     );
   });
 
-  it('lists the institution legacy ICN with the exact-name query, on both surfaces', async () => {
+  it('lists the institution legacy ICN with multi-entry OR lookup support, on both surfaces', async () => {
     const { output, text } = await run('identifiers');
 
     const entry = output.entries.find((e) => e.term === 'institution legacy ICN');
     expect(entry?.example).toBe('Tokyo U.');
     expect(entry?.meaning).toContain('authors[].affiliations[].name');
     expect(entry?.meaning).toContain('legacy_ICN:"NAME"');
-    expect(entry?.meaning).toContain('exact and case-sensitive, one name per call');
+    expect(entry?.meaning).toContain('control_number:N');
+    expect(entry?.meaning).toContain('1,000');
+    expect(entry?.meaning).not.toContain('one name per call');
     expect(text).toContain('| `institution legacy ICN` |');
     expect(text).toContain('`Tokyo U.`');
   });
@@ -428,6 +430,86 @@ describe('arXiv and citation-link queries', () => {
       expect(meaning).toContain(tool);
     }
     expect(meaning).toContain('refersto: and citedby:');
+    expect(meaning).toContain("'arXiv '");
+    expect(meaning).toContain('https://arxiv.org/html/');
+    expect(meaning).toContain('query strings and fragments');
+  });
+
+  it('documents DataCite 10.48550/arXiv.* fallback on DOI, texkey support, and citedby linked-reference scope', async () => {
+    const doi = await entry('identifiers', 'DOI');
+    expect(doi.meaning).toContain('10.48550/arXiv.*');
+
+    const texkeyId = await entry('identifiers', 'texkey');
+    expect(texkeyId.meaning).toContain('cern_inspire_get_paper');
+    expect(texkeyId.meaning).toContain('refersto:/citedby:');
+    expect(texkeyId.meaning).toContain('case-sensitive');
+
+    const expName = await entry('identifiers', 'experiment legacy name');
+    expect(expName.meaning).toContain('legacy_name:"NAME"');
+    expect(expName.meaning).toContain('control_number:N');
+    expect(expName.meaning).toContain('1,000');
+
+    const refersto = await entry('search_syntax', 'refersto:recid:N');
+    expect(refersto.meaning).toContain('texkey');
+
+    const citedby = await entry('search_syntax', 'citedby:recid:N');
+    expect(citedby.meaning).toContain('texkey');
+    expect(citedby.meaning).toContain('linked to a literature record');
+    expect(citedby.meaning).toContain('max_references');
+  });
+});
+
+describe('verified search operators, date vs de, BAI case-sensitivity, and accents', () => {
+  const entry = async (topic: Topic, term: string) => {
+    const { output, text } = await run(topic);
+    const found = output.entries.find((e) => e.term === term);
+    if (!found) throw new Error(`no entry ${topic}/${term}`);
+    expect(text).toContain(`| \`${cellText(term)}\` | ${cellText(found.meaning)} |`);
+    return found;
+  };
+
+  it.each([
+    ['da > YYYY-MM-DD / da YYYY-MM', 'da > 2026-12-20'],
+    ['de YYYY-MM / de A->B', 'de 2024-06->2024-07'],
+    ['texkey KEY', 'texkey ATLAS:2012yve'],
+    ['rn REPORT', 'rn CERN-PH-EP-2012-218'],
+    ['fa NAME', 'fa Maldacena, J'],
+    ['primarch CAT', 'primarch hep-th'],
+    ['topcite A->B', 'topcite 100->200'],
+    ['supervisors.recid:N', 'supervisors.recid:999108'],
+    ['fulltext "PHRASE"', 'fulltext "firewall paradox"'],
+  ])('lists %s with example %s on both surfaces', async (term, example) => {
+    const found = await entry('search_syntax', term);
+    expect(found.example).toBe(example);
+  });
+
+  it('steers callers from date to de or year_from/year_to', async () => {
+    const dateEntry = await entry('search_syntax', 'date YEAR / date > YEAR');
+    expect(dateEntry.meaning).toContain('any date on the record');
+    expect(dateEntry.meaning).toContain('de');
+    expect(dateEntry.meaning).toContain('year_from/year_to');
+
+    const deEntry = await entry('search_syntax', 'de YYYY-MM / de A->B');
+    expect(deEntry.meaning).toContain('year_from/year_to');
+  });
+
+  it('distinguishes case-insensitive literature BAI queries from case-sensitive /authors lookups', async () => {
+    const syntaxAuthor = await entry('search_syntax', 'a NAME or BAI');
+    const exactAuthor = await entry('search_syntax', 'exactauthor:BAI');
+    const idBai = await entry('identifiers', 'INSPIRE BAI');
+
+    for (const item of [syntaxAuthor, idBai]) {
+      expect(item.meaning).toContain('case-insensitive in literature queries');
+      expect(item.meaning).toContain('case-sensitive in cern_inspire_search_authors');
+      expect(item.meaning).toContain('cern_inspire_get_citation_summary');
+    }
+    expect(exactAuthor.meaning).toContain('case-insensitive in literature queries');
+  });
+
+  it('documents accent matching rules on both surfaces', async () => {
+    const accents = await entry('search_syntax', 'accent matching');
+    expect(accents.meaning).toContain('Bare words, aff, and cn match accents literally');
+    expect(accents.meaning).toContain('t and a fold accents');
   });
 });
 

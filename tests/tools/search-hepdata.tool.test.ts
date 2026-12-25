@@ -284,6 +284,21 @@ describe('request mapping', () => {
     );
   });
 
+  it('normalizes curly double quotes, emits a notice on both surfaces, and echoes the normalized query on zero hits', async () => {
+    routePage(emptyBody());
+
+    const result = await run({ query: '\u201cdifferential cross section\u201d higgs' });
+
+    const out = structured<Output>(result);
+    expect(params()?.get('q')).toBe('"differential cross section" higgs');
+    expect(out.notice).toContain('Curly double quotes');
+    expect(out.notice).toContain('"differential cross section" higgs');
+    expect(fullText(result)).toContain('Curly double quotes');
+    expect(fullText(result)).toContain(
+      'No HEPData record matched ""differential cross section" higgs"',
+    );
+  });
+
   it('asks only for the fields the record schema needs, never the table values', async () => {
     routePage();
 
@@ -338,21 +353,24 @@ describe('declared error contracts', () => {
     );
   });
 
-  it('fails an empty field clause as invalid_query before any request, with the recovery on both surfaces', async () => {
-    routePage();
+  it.each(['a: and t higgs', 'a \'t Hooft and t:""', 't Newton\'s and a:""', 'a:\u201c\u201d'])(
+    'fails an empty field clause (%s) as invalid_query before any request, with the recovery on both surfaces',
+    async (query) => {
+      routePage();
 
-    const result = await run({ query: 'a: and t higgs', size: 1 });
+      const result = await run({ query, size: 1 });
 
-    const error = errorEnvelope(result);
-    expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
-    expect(error.data?.reason).toBe('invalid_query');
-    expect(error.message).toBe(
-      'A recognized INSPIRE field clause has no value; use "t higgs", for example.',
-    );
-    expect(error.data?.recovery?.hint).toBe(hint('invalid_query'));
-    expect(fullText(result)).toContain(`Recovery: ${hint('invalid_query')}`);
-    expect(h.requests).toHaveLength(0);
-  });
+      const error = errorEnvelope(result);
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data?.reason).toBe('invalid_query');
+      expect(error.message).toBe(
+        'A recognized INSPIRE field clause has no value; use "t higgs", for example.',
+      );
+      expect(error.data?.recovery?.hint).toBe(hint('invalid_query'));
+      expect(fullText(result)).toContain(`Recovery: ${hint('invalid_query')}`);
+      expect(h.requests).toHaveLength(0);
+    },
+  );
 
   it('routes an unreadable body to a later retry of the same page and size, never a smaller size that shifts the page', () => {
     expect(hint('upstream_unreadable')).toBe(
