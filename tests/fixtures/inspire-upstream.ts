@@ -165,6 +165,40 @@ export function dossierMetadata(
   });
 }
 
+/** Printed affiliations with synthetic contact text and mixed title language tags. */
+export const multilingualPaper = () =>
+  dossierMetadata(2, {
+    titles: [{ title: 'Title' }, { title: 'Alternate' }],
+    languages: ['en', 'fr', 'de'],
+    title_translations: [
+      { title: '<i>Einstein</i> [text]', language: 'de' },
+      { title: 'Untyped' },
+      { title: '  ', language: 'fr' },
+    ],
+    authors: [
+      { full_name: 'A', raw_affiliations: [{ value: 'user@example.invalid' }] },
+      {
+        full_name: 'B',
+        raw_affiliations: [
+          { value: 'Lab [one] (user@example.invalid)' },
+          { value: 'Institute' },
+          { value: 'Faculty<editor@example.invalid> Paris' },
+          { value: 'College(Email: author@example.invalid)' },
+        ],
+      },
+    ],
+    supervisors: [
+      {
+        full_name: 'C',
+        raw_affiliations: [
+          { value: 'University; email: other@example.invalid' },
+          { value: 'Campus(user@example.invalid)' },
+          { value: '(Email: other@example.invalid)' },
+        ],
+      },
+    ],
+  });
+
 // ─── Theses and conference contributions ────────────────────────────────────
 
 const INSPIRE_API = 'https://inspirehep.net/api';

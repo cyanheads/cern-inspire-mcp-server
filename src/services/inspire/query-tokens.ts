@@ -9,6 +9,11 @@ export interface QueryToken {
   start: number;
 }
 
+/** Date operators already behave as text without a date (D-branes, dE/dx). */
+export const DATE_FIELDS = new Set(
+  'date d year date-added dadd da date-earliest de date-updated dupd du journal-year jy'.split(' '),
+);
+
 /** INSPIRE field aliases, including its space-style operators. */
 export const QUERY_FIELDS = new Set(
   (
@@ -18,13 +23,21 @@ export const QUERY_FIELDS = new Set(
     'exact-author exactauthor ea experiment exp fc field-code first-author firstauthor fa fulltext ft irn ' +
     'coden journal j published_in volume vol keyword keywords kw k primarch rawref citation jour-vol-page jvp ' +
     'refersto referstoexcludingselfcites referstox reportnumber report-num report rept rn r subject title ti t ' +
-    'texkey cited topcit topcite type-code type tc ty scl ps collection date d year date-added dadd da ' +
-    'date-earliest de date-updated dupd du journal-year jy'
-  ).split(' '),
+    'texkey cited topcit topcite type-code type tc ty scl ps collection'
+  )
+    .split(' ')
+    .concat([...DATE_FIELDS]),
 );
 
-const DOI_PREFIX = /^(?:[a-z._-]+:)*10\.\d{4,9}\//i;
+/** Within an unquoted DOI atom, parentheses and quotes are identifier characters. */
+export const DOI_PREFIX = /^(?:[a-z._-]+:)*10\.\d{4,9}\//i;
 const FIELD_NAME_BEFORE_COLON = /^[a-z_][a-z0-9_.-]*$/i;
+
+/** Quote a literal once for the INSPIRE query grammar. */
+export function quoteQueryValue(value: string): string {
+  return `"${value.replace(/["\\]/g, '\\$&')}"`;
+}
+
 const isBoolOp = (word: string) => word === 'and' || word === 'or' || word === 'not';
 
 /**
@@ -146,6 +159,11 @@ export function* queryTokens(query: string): Generator<QueryToken> {
       } else if (c === ')' || /\s/.test(c)) {
         break;
       } else if (c === '"' || (c === '/' && (i === start || query[i - 1] === ':'))) {
+        doi ??= DOI_PREFIX.test(query.slice(start, i));
+        if (doi) {
+          i++;
+          continue;
+        }
         for (i++; i < query.length && query[i] !== c; i++) {
           if (query[i] === '\\') i++;
         }

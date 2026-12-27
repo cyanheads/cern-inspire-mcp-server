@@ -374,6 +374,8 @@ describe('conference queries', () => {
     const entry = output.entries.find((e) => e.term === 'publication_info.cnum:CNUM');
     expect(entry).toMatchObject({ example: 'publication_info.cnum:C22-07-06.1' });
     expect(entry?.meaning).toContain('publications[].cnum');
+    expect(entry?.meaning).toContain('cern_inspire_search_conferences');
+    expect(text).toContain('cern_inspire_search_conferences');
     expect(entry?.meaning).toContain('cern_inspire_get_paper');
     expect(entry?.meaning).toContain('cnum:CNUM');
     expect(entry?.meaning).toMatch(/match nothing/);
@@ -478,9 +480,19 @@ describe('verified search operators, date vs de, BAI case-sensitivity, and accen
     ['topcite A->B', 'topcite 100->200'],
     ['supervisors.recid:N', 'supervisors.recid:999108'],
     ['fulltext "PHRASE"', 'fulltext "firewall paradox"'],
+    ['languages:CODE', 'languages:ru'],
   ])('lists %s with example %s on both surfaces', async (term, example) => {
     const found = await entry('search_syntax', term);
     expect(found.example).toBe(example);
+  });
+
+  it('explains clause-leading compounds, spaced operators and literal DOI queries', async () => {
+    const freeText = await entry('search_syntax', 'free text');
+    expect(freeText.meaning).toContain('"J/psi"');
+    expect(freeText.meaning).toContain('"R parity violation"');
+    const doi = await entry('search_syntax', 'doi:DOI');
+    expect(doi.meaning).toContain('double-quote');
+    expect(doi.meaning).toContain('wildcard');
   });
 
   it('steers callers from date to de or year_from/year_to', async () => {

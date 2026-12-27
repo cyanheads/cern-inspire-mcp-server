@@ -8,6 +8,7 @@ import { getCitationSummaryTool } from './get-citation-summary.tool.js';
 import { getPaperTool } from './get-paper.tool.js';
 import { listReferenceTool } from './list-reference.tool.js';
 import { searchAuthorsTool } from './search-authors.tool.js';
+import { searchConferencesTool } from './search-conferences.tool.js';
 import { searchExperimentsTool } from './search-experiments.tool.js';
 import { searchHepdataTool } from './search-hepdata.tool.js';
 import { searchInstitutionsTool } from './search-institutions.tool.js';
@@ -22,5 +23,6 @@ export const allToolDefinitions = [
   searchExperimentsTool,
   searchInstitutionsTool,
   searchHepdataTool,
+  searchConferencesTool,
   listReferenceTool,
 ];

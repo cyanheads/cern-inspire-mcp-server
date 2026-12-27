@@ -449,6 +449,7 @@ describe('author_not_found', () => {
     'fails %s that matches no profile, without asking for a summary',
     async (_label, author, matchedAs) => {
       routeAuthor(emptyBody());
+      if (matchedAs === 'recid') h.route(`/authors/${author}`, new Response(null, { status: 404 }));
       routeSummary();
 
       const result = await run({ author });
@@ -723,9 +724,14 @@ describe('zero-summary notices', () => {
     ['an ORCID after an author operator', 'a 0000-0002-1825-0097'],
     ['a bare ORCID', '0000-0002-1825-0097'],
     ['a lower-case checksum x', 'a 0000-0002-1825-009x'],
-    ['an ORCID inside a longer query', 'find a 0000-0002-1825-0097 or t higgs'],
   ])('adds the ORCID hint for %s', async (_label, query) => {
     expect(await notice({ query })).toBe(`${ZERO} ${ORCID_HINT}`);
+  });
+
+  it('keeps the ORCID hint alongside a spaced operator in another clause', async () => {
+    expect(await notice({ query: 'find a 0000-0002-1825-0097 or t higgs' })).toBe(
+      `${ZERO} ${ORCID_HINT} INSPIRE may read "t" as a field operator. For free text, try double quotes around "t higgs".`,
+    );
   });
 
   it.each([

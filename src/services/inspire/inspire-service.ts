@@ -22,15 +22,24 @@ import { createPacer, type Pacer, withRetry } from '@cyanheads/mcp-ts-core/utils
 import { errorText } from '@/utils/render.js';
 import { type BoundedResponse, fetchBounded } from '../http/fetch-bounded.js';
 import {
+  CONFERENCE_FIELDS,
+  type ConferenceSearchParams,
+  conferenceQuery,
+  type RawConferenceMetadata,
+  toConferenceRecord,
+} from './conferences.js';
+import {
   type AuthorRoute,
   arxivIdFromArxivDoi,
   classifyPaperId,
+  controlNumber,
   normalizePaperId,
   type PaperIdKind,
   paperIdKey,
   prepareNamedSearchQuery,
   routeAuthorQuery,
 } from './identifiers.js';
+import { mergeSelectors, type RecordPath } from './merge-selectors.js';
 import {
   readRecid,
   splitCitationEntries,
@@ -45,6 +54,7 @@ import {
   toLiteratureHit,
   toPaperLookup,
 } from './normalize.js';
+import { quoteQueryValue } from './query-tokens.js';
 import type {
   AuthorSearchPage,
   AuthorSearchParams,
@@ -53,17 +63,16 @@ import type {
   CitationSummaryLookup,
   CitationSummaryParams,
   ExperimentSearchPage,
-  ExperimentSearchParams,
   FacetFilters,
   HepdataAvailability,
   HepdataLookup,
   HepdataSearchPage,
   HepdataSearchParams,
   InstitutionSearchPage,
-  InstitutionSearchParams,
   LiteratureBreakdown,
   LiteratureSearchPage,
   LiteratureSearchParams,
+  NamedSearchParams,
   PaperLookup,
   RawAuthorMetadata,
   RawCitationSummaryResponse,
@@ -134,6 +143,9 @@ const OPTIONAL_FACET_MAX_CONCURRENT = 2;
 const LITERATURE_SEARCH_FIELDS = [
   'control_number',
   'titles.title',
+  'languages',
+  'inspire_categories.term',
+  'refereed',
   'first_author.full_name',
   'first_author.recid',
   'author_count',
@@ -160,16 +172,21 @@ const LITERATURE_SEARCH_FIELDS = [
 const PAPER_DOSSIER_FIELDS = [
   'control_number',
   'titles',
+  'languages',
+  'title_translations.title',
+  'title_translations.language',
   'abstracts',
   'authors.full_name',
   'authors.affiliations.value',
   'authors.affiliations.record',
+  'authors.raw_affiliations.value',
   'authors.record',
   'authors.ids',
   'authors.inspire_roles',
   'supervisors.full_name',
   'supervisors.affiliations.value',
   'supervisors.affiliations.record',
+  'supervisors.raw_affiliations.value',
   'supervisors.record',
   'supervisors.ids',
   'supervisors.inspire_roles',
@@ -235,6 +252,12 @@ const AUTHOR_FIELDS = [
   'name',
   'ids',
   'positions',
+  'project_membership.name',
+  'project_membership.record',
+  'project_membership.current',
+  'project_membership.hidden',
+  'project_membership.start_date',
+  'project_membership.end_date',
   'arxiv_categories',
   'advisors',
   'urls',
@@ -263,6 +286,8 @@ const EXPERIMENT_FIELDS = [
   'urls',
   'name_variants',
   'core',
+  'related_records.record',
+  'related_records.relation',
 ].join(',');
 
 /** `ICN` is left out: most records hold only "obsolete" there. */
@@ -310,9 +335,10 @@ const MAX_MERGE_REDIRECTS = 3;
 
 type InspirePath =
   | '/literature'
-  | `/literature/${string}`
+  | `${RecordPath}/${string}`
   | '/literature/facets'
   | '/authors'
+  | '/conferences'
   | '/experiments'
   | '/institutions'
   | '/data';
@@ -407,8 +433,6 @@ interface ExchangeOptions {
 interface RequestOptions {
   attemptTimeoutMs?: number;
   exchange?: ExchangeOptions;
-  /** Transforms an attempt failure when neither caller nor deadline aborted the attempt. */
-  mapAttemptError?: (error: unknown) => unknown;
   maxRetries?: number;
 }
 
@@ -434,19 +458,24 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Classify a missing search endpoint after the retry layer has handled the original HTTP status. */
-async function queryLookup<T>(request: Promise<T>, context: string, call: InspireCall): Promise<T> {
+async function queryLookup<T>(
+  request: Promise<T>,
+  context: string,
+  call: InspireCall,
+  path: RecordPath = '/literature',
+): Promise<T> {
   try {
     return await request;
   } catch (error) {
+    call.ctx.signal.throwIfAborted();
+    call.signal?.throwIfAborted();
     if (
-      !call.ctx.signal.aborted &&
-      !call.signal?.aborted &&
       error instanceof McpError &&
       error.code === JsonRpcErrorCode.NotFound &&
       error.data?.status === 404
     ) {
       throw serviceUnavailable(
-        `INSPIRE's literature search endpoint returned HTTP 404 while ${context}.`,
+        `INSPIRE's ${RECORD_KIND[path]} search endpoint returned HTTP 404 while ${context}.`,
         { reason: 'upstream_unreadable', status: error.data.status },
         { cause: error },
       );
@@ -537,22 +566,31 @@ function parseLiteratureBreakdown(text: string): RawLiteratureBreakdownResponse 
   return body as unknown as RawLiteratureBreakdownResponse;
 }
 
-/**
- * Maps a citation-export attempt Timeout (including HTTP 504) or HTTP 502 to a
- * non-retryable `export_too_slow` ServiceUnavailable error so `withRetry` fails
- * fast instead of repeating the same slow page size.
- */
-function mapExportSlowError(error: unknown, size: number): unknown {
-  if (!(error instanceof McpError)) return error;
-  const isTimeout = error.code === JsonRpcErrorCode.Timeout;
+/** Only the text request can exhaust rendering retries. Count failures retain their own reason. */
+function mapExportSlowError(error: unknown, { page, size }: CitationExportParams): unknown {
+  if (!(error instanceof McpError) || error.data?.reason === 'retry_deadline_exceeded')
+    return error;
+  const retryAttempts = error.data?.retryAttempts;
+  if (typeof retryAttempts !== 'number') return error;
   const isBadGateway =
     error.code === JsonRpcErrorCode.ServiceUnavailable && error.data?.status === 502;
-  if (!isTimeout && !isBadGateway) return error;
-  const entries = size === 1 ? 'entry' : 'entries';
-  const detail = isBadGateway ? 'returned HTTP 502 while rendering' : 'timed out rendering';
+  if (error.code !== JsonRpcErrorCode.Timeout && !isBadGateway) return error;
+  const detail = isBadGateway ? 'returned HTTP 502' : 'timed out';
+  // Changing size on a later page would move the offset, possibly skipping citations.
+  const keepPage = page > 1 || size === 1;
   return serviceUnavailable(
-    `INSPIRE ${detail} ${size} citation ${entries}.`,
-    { reason: 'export_too_slow', retryable: false, size },
+    `INSPIRE ${detail} rendering the citation export after ${retryAttempts} attempts.`,
+    {
+      reason: 'export_too_slow',
+      retryable: false,
+      retryAttempts,
+      size,
+      ...(keepPage && {
+        recovery: {
+          hint: 'Wait a minute, then retry cern_inspire_export_citations with the same page and size.',
+        },
+      }),
+    },
     { cause: error },
   );
 }
@@ -623,18 +661,90 @@ function carriesPaperId(
 
 /**
  * The recid a merged record's redirect names. The `Location` (absolute or
- * relative) must be an INSPIRE literature record URL with a readable recid;
+ * relative) must name a readable recid in the requested INSPIRE collection;
  * anything else is `upstream_unreadable`, and its target is never requested.
  */
-function redirectedRecid(location: string | null, recid: string): string {
-  const target = location === null ? null : URL.parse(location, `${BASE_URL}/literature/${recid}`);
-  const path =
-    target?.origin === ORIGIN ? /^\/api\/literature\/(\d+)\/?$/.exec(target.pathname) : null;
-  const survivor = readRecid(path?.[1]);
-  if (survivor === undefined) {
-    throw unreadable(`INSPIRE redirected recid ${recid} somewhere other than a literature record.`);
+function redirectedRecid(location: string | null, recid: string, path: RecordPath): string {
+  const target = location && URL.parse(location, `${BASE_URL}${path}/${recid}`);
+  const prefix = `/api${path}/`;
+  if (
+    target &&
+    target.origin === ORIGIN &&
+    !target.username &&
+    !target.password &&
+    target.pathname.startsWith(prefix)
+  ) {
+    const survivor = readRecid(target.pathname.slice(prefix.length).replace(/\/$/, ''));
+    if (survivor) return survivor;
   }
-  return survivor;
+  throw unreadable(`INSPIRE returned an invalid redirect for ${path.slice(1)} recid ${recid}.`);
+}
+
+/** INSPIRE rejects request lines above 4094 bytes. A full encoded URL is slightly longer. */
+const MAX_URL_BYTES = 4094;
+const MERGE_FIELDS = 'control_number,deleted_records';
+const MERGE_BUDGET_MS = 10_000;
+const RECORD_KIND = {
+  '/authors': 'author',
+  '/literature': 'literature',
+  '/experiments': 'experiment',
+  '/institutions': 'institution',
+} satisfies Record<RecordPath, string>;
+
+const mergeNotice = (path: RecordPath, source: string, survivor: string) =>
+  `INSPIRE ${RECORD_KIND[path]} recid ${source} merged into ${survivor}.`;
+
+/** Split the independent checks, never the caller's result page. */
+function* mergeBatches(path: RecordPath, ids: Set<string>) {
+  let refs = new Map<string, string>();
+  let q = '';
+  for (const id of ids) {
+    const ref = `${BASE_URL}${path}/${id}`;
+    const term = `deleted_records.$ref:"${ref}"`;
+    if (
+      q &&
+      buildUrl(path, { q: `${q} OR ${term}`, fields: MERGE_FIELDS, size: refs.size + 1 }).length >
+        MAX_URL_BYTES
+    ) {
+      yield { refs, q };
+      refs = new Map();
+      q = '';
+    }
+    refs.set(ref, id);
+    q = q ? `${q} OR ${term}` : term;
+  }
+  if (q) yield { refs, q };
+}
+
+/** Exact full-URL comparison prevents suffix matches and cross-collection substitutions. */
+function mergedRecords(text: string, refs: Map<string, string>) {
+  const { hits, links } = parseSearchEnvelope<unknown>(text);
+  const result = new Map<string, string>();
+  if (hits.total !== hits.hits.length || links?.next)
+    throw unreadable('INSPIRE returned only part of a merged record lookup.');
+  for (const hit of hits.hits) {
+    const data = hit?.metadata;
+    const id = isRecord(data) && readRecid(data.control_number);
+    if (
+      !isRecord(data) ||
+      !id ||
+      (hit.id !== undefined && readRecid(hit.id) !== id) ||
+      !Array.isArray(data.deleted_records)
+    ) {
+      throw unreadable('INSPIRE returned an invalid merged record.');
+    }
+    let verified = false;
+    for (const ref of data.deleted_records) {
+      const old = isRecord(ref) && typeof ref.$ref === 'string' && refs.get(ref.$ref);
+      if (!old) continue;
+      if (old === id || (result.has(old) && result.get(old) !== id))
+        throw unreadable('INSPIRE returned conflicting merge targets.');
+      result.set(old, id);
+      verified = true;
+    }
+    if (!verified) throw unreadable('INSPIRE returned an unrelated merge target.');
+  }
+  return result;
 }
 
 /** `Retry-After` as seconds (delta-seconds or HTTP-date), else INSPIRE's documented 5 s. */
@@ -855,10 +965,8 @@ export class InspireService {
     id: string,
     call: InspireCall,
   ): Promise<string | undefined> {
-    // Parentheses inside a DOI are data, even though the query grammar treats them as grouping.
-    const operand = kind === 'doi' && /[()"\\]/.test(id) ? `"${id.replace(/["\\]/g, '\\$&')}"` : id;
     const first = await queryLookup(
-      this.lookupPaperId(kind, id, call, operand),
+      this.lookupPaperId(kind, id, call),
       'resolving a citation relation paper identifier',
       call,
     );
@@ -881,9 +989,9 @@ export class InspireService {
     kind: Exclude<PaperIdKind, 'recid'>,
     id: string,
     call: InspireCall,
-    operand = id,
   ): Promise<PaperIdLookup> {
-    const q = kind === 'texkey' ? `texkey "${id}"` : `${kind}:${operand}`;
+    const operand = kind === 'arxiv' ? id : quoteQueryValue(id);
+    const q = kind === 'texkey' ? `texkey ${operand}` : `${kind}:${operand}`;
     const { hits } = await this.send(
       '/literature',
       { q, fields: RESOLVE_FIELDS, size: 2 },
@@ -1091,7 +1199,7 @@ export class InspireService {
         if (REDIRECT_STATUSES.includes(response.status)) {
           return {
             kind: 'redirect',
-            recid: redirectedRecid(response.headers.get('location'), recid),
+            recid: redirectedRecid(response.headers.get('location'), recid, '/literature'),
           };
         }
         if (response.status === 200) {
@@ -1171,8 +1279,13 @@ export class InspireService {
         exportCall,
         'exportCitations',
         parseExportText,
-        { mapAttemptError: (error) => mapExportSlowError(error, params.size) },
-      ).then((text) => splitCitationEntries(text, params.format));
+      ).then(
+        (text) => splitCitationEntries(text, params.format),
+        (error: unknown) => {
+          if (exportCall.ctx.signal.aborted || exportCall.signal?.aborted) throw error;
+          throw mapExportSlowError(error, params);
+        },
+      );
 
     if (probe && Object.keys(filters).length === 0) {
       const entries = await requestExport(call);
@@ -1202,6 +1315,125 @@ export class InspireService {
     };
   }
 
+  /** Check predecessor links independently of the page, reserving time for the caller's search. */
+  async resolveMergeSelectors(query: string, search: RecordPath | '/data', call: InspireCall) {
+    const selectors = mergeSelectors(query, search);
+    const groups = new Map<RecordPath, Set<string>>();
+    for (const { path, recid } of selectors) {
+      const ids = groups.get(path) ?? new Set<string>();
+      groups.set(path, ids.add(recid));
+    }
+    const notices: string[] = [];
+    const changes = new Map<RecordPath, Map<string, string>>();
+    const unchecked = new Set<string>();
+    const lookup = { ...call, deadline: Math.min(call.deadline, Date.now() + MERGE_BUDGET_MS) };
+    for (const [path, ids] of groups) {
+      const merged = new Map<string, string>();
+      changes.set(path, merged);
+      const remaining = new Set(ids);
+      for (const { refs, q } of mergeBatches(path, ids)) {
+        try {
+          const matches = await this.send(
+            path,
+            { q, fields: MERGE_FIELDS, size: refs.size },
+            lookup,
+            'checkMerges',
+            (text) => mergedRecords(text, refs),
+            { maxRetries: 0 },
+          );
+          call.ctx.signal.throwIfAborted();
+          call.signal?.throwIfAborted();
+          for (const [old, id] of matches) {
+            merged.set(old, id);
+            notices.push(mergeNotice(path, old, id));
+          }
+          for (const id of refs.values()) remaining.delete(id);
+        } catch (error) {
+          call.ctx.signal.throwIfAborted();
+          call.signal?.throwIfAborted();
+          if (!(error instanceof McpError)) throw error;
+          for (const id of remaining) unchecked.add(id);
+          notices.push(
+            `Could not check INSPIRE ${RECORD_KIND[path]} recids ${[...remaining].join(', ')} for merges. Results may be incomplete. Retry the query.`,
+          );
+          break;
+        }
+      }
+    }
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const { path, recid, start, end } of selectors) {
+      const id = changes.get(path)?.get(recid) ?? recid;
+      if (query.slice(start, end) === id) continue;
+      parts.push(query.slice(cursor, start), id);
+      cursor = end;
+    }
+    parts.push(query.slice(cursor));
+    return {
+      query: parts.join(''),
+      notices,
+      unchecked,
+      merged: search === '/data' ? undefined : changes.get(search),
+    };
+  }
+
+  /** An exact recid hit costs one search. Only a zero total warrants probing its record URL. */
+  private async searchEntity<M>(
+    path: Exclude<RecordPath, '/literature'>,
+    query: string,
+    call: InspireCall,
+    request: (q: string) => Promise<RawSearchEnvelope<M>>,
+  ) {
+    const source = controlNumber(query);
+    if (!source) {
+      const selection = await this.resolveMergeSelectors(query, path, call);
+      return { ...selection, envelope: await request(selection.query) };
+    }
+    let id = source;
+    for (let depth = 0; ; depth++) {
+      const q = `control_number:${id}`;
+      const envelope =
+        depth === 0
+          ? await request(q)
+          : await queryLookup(request(q), 'following a merged recid', call, path);
+      const notices = source === id ? [] : [mergeNotice(path, source, id)];
+      const result = {
+        query: q,
+        notices,
+        envelope,
+        merged: undefined,
+        unchecked: new Set<string>(),
+      };
+      if (envelope.hits.total > 0) return result;
+      if (depth === MAX_MERGE_REDIRECTS)
+        throw unreadable(`Too many INSPIRE redirects for ${path.slice(1)} recid ${source}.`);
+      const next = await this.request(
+        `${path}/${id}`,
+        { fields: 'control_number' },
+        call,
+        'followMergedRecid',
+        (response) => {
+          if (REDIRECT_STATUSES.includes(response.status))
+            return redirectedRecid(response.headers.get('location'), id, path);
+          if (response.status === 200)
+            throw unreadable(
+              `INSPIRE serves ${path.slice(1)} recid ${id} but its search did not return it.`,
+            );
+          return;
+        },
+        { exchange: { accept: [200, ...REDIRECT_STATUSES, 404, 410, 429], redirect: 'manual' } },
+      );
+      if (!next) {
+        if (source !== id)
+          throw unreadable(
+            `INSPIRE redirected ${path.slice(1)} recid ${source} to missing recid ${id}.`,
+          );
+        return result;
+      }
+      id = next;
+    }
+  }
+
   // ─── Authors ──────────────────────────────────────────────────────────────
 
   /**
@@ -1214,16 +1446,19 @@ export class InspireService {
    */
   async searchAuthors(params: AuthorSearchParams, call: InspireCall): Promise<AuthorSearchPage> {
     const route = routeAuthorQuery(params.query);
-    const envelope = await this.send(
-      '/authors',
-      { q: route.q, fields: AUTHOR_FIELDS, size: params.size, page: params.page },
-      call,
-      'searchAuthors',
-      parseSearchEnvelope<RawAuthorMetadata>,
+    const { envelope, notices } = await this.searchEntity('/authors', route.q, call, (q) =>
+      this.send(
+        '/authors',
+        { q, fields: AUTHOR_FIELDS, size: params.size, page: params.page },
+        call,
+        'searchAuthors',
+        parseSearchEnvelope<RawAuthorMetadata>,
+      ),
     );
     const live = envelope.hits.hits.filter((hit) => hit.metadata?.deleted !== true);
     return {
       matchedAs: route.matchedAs,
+      ...(notices.length && { mergeNotice: notices.join(' ') }),
       total: envelope.hits.total,
       hasMore: Boolean(envelope.links?.next),
       authors: live.map(toAuthorProfile),
@@ -1236,17 +1471,23 @@ export class InspireService {
    * route) to the profile's recid and name. `undefined` when no profile matches.
    */
   async resolveAuthor(route: AuthorRoute, call: InspireCall): Promise<ResolvedAuthor | undefined> {
-    const envelope = await this.send(
-      '/authors',
-      { q: route.q, fields: 'control_number,name', size: 1 },
-      call,
-      'resolveAuthor',
-      parseSearchEnvelope<RawAuthorMetadata>,
+    const { envelope, notices } = await this.searchEntity('/authors', route.q, call, (q) =>
+      this.send(
+        '/authors',
+        { q, fields: 'control_number,name', size: 1 },
+        call,
+        'resolveAuthor',
+        parseSearchEnvelope<RawAuthorMetadata>,
+      ),
     );
     const hit = envelope.hits.hits[0];
     const recid = readRecid(hit?.metadata?.control_number, hit?.id);
     if (recid === undefined) return;
-    return { recid, name: hit?.metadata?.name?.value ?? '' };
+    return {
+      recid,
+      name: hit?.metadata?.name?.value ?? '',
+      ...(notices.length && { mergeNotice: notices.join(' ') }),
+    };
   }
 
   /**
@@ -1356,65 +1597,116 @@ export class InspireService {
     };
   }
 
-  // ─── Experiments ──────────────────────────────────────────────────────────
+  /** Keep the effective query with its page so notices and exact-list checks use what was sent. */
+  private async searchNamed<M>(
+    path: '/experiments' | '/institutions',
+    { query, size, page }: NamedSearchParams,
+    call: InspireCall,
+  ) {
+    const experiments = path === '/experiments';
+    const prepared = prepareNamedSearchQuery(query, experiments ? 'legacy_name' : 'legacy_ICN');
+    const fields = experiments ? EXPERIMENT_FIELDS : INSTITUTION_FIELDS;
+    if (
+      prepared.kind === 'exact_list' &&
+      buildUrl(path, { q: prepared.q, fields, size, page }).length > MAX_URL_BYTES
+    ) {
+      const names = prepared.entries.filter((e) => e.kind === 'name').map((e) => e.clause);
+      const ids = prepared.entries.filter((e) => e.kind === 'recid').map((e) => e.value);
+      if (ids.length > 1)
+        prepared.q = [...names, `control_number:(${ids.join(' OR ')})`].join(' OR ');
+    }
+    const request = (q: string) =>
+      this.send(
+        path,
+        { q, fields, size, page },
+        call,
+        experiments ? 'searchExperiments' : 'searchInstitutions',
+        parseSearchEnvelope<M>,
+      );
+    const {
+      envelope,
+      query: q,
+      notices,
+      merged,
+      unchecked,
+    } = await this.searchEntity(path, prepared.q, call, request);
+    if (envelope.hits.total === 0 && prepared.kind === 'passthrough' && prepared.fallback) {
+      const q = prepared.fallback;
+      const alternate = await queryLookup(request(q), 'searching the alternate name', call, path);
+      return { prepared: { kind: 'separated', q } as const, envelope: alternate };
+    }
+    if (prepared.kind === 'exact_list') {
+      prepared.entries = prepared.entries
+        .filter((entry) => entry.kind === 'name' || !unchecked.has(entry.value))
+        .map((entry) => {
+          const id = entry.kind === 'recid' && merged?.get(entry.value);
+          return id ? { ...entry, value: id, clause: `control_number:${id}` } : entry;
+        });
+    }
+    return {
+      prepared: { ...prepared, q },
+      envelope,
+      ...(notices.length && { mergeNotice: notices.join(' ') }),
+    };
+  }
 
-  /**
-   * One page of experiments, collaborations, and facilities: digits alone look
-   * up a recid (`control_number:N`), multi-entry `legacy_name:"…"` / recid `OR`
-   * lists normalize bare recids and `OR`, and accented Latin free text searches
-   * both the original and ASCII-folded forms. `hasMore` is INSPIRE's `links.next`.
-   */
+  /** One page of experiments, collaborations and facilities in INSPIRE's order. */
   async searchExperiments(
-    params: ExperimentSearchParams,
+    params: NamedSearchParams,
     call: InspireCall,
   ): Promise<ExperimentSearchPage> {
-    const envelope = await this.send(
+    const { envelope, ...selection } = await this.searchNamed<RawExperimentMetadata>(
       '/experiments',
-      {
-        q: prepareNamedSearchQuery(params.query, 'legacy_name').q,
-        fields: EXPERIMENT_FIELDS,
-        size: params.size,
-        page: params.page,
-      },
+      params,
       call,
-      'searchExperiments',
-      parseSearchEnvelope<RawExperimentMetadata>,
     );
     return {
+      ...selection,
       total: envelope.hits.total,
       hasMore: Boolean(envelope.links?.next),
       experiments: envelope.hits.hits.map(toExperimentRecord),
     };
   }
 
-  // ─── Institutions ─────────────────────────────────────────────────────────
-
-  /**
-   * One page of institution records in INSPIRE's order: digits alone look up a
-   * recid (`control_number:N`), multi-entry `legacy_ICN:"…"` / recid `OR` lists
-   * normalize bare recids and `OR`, and accented Latin free text searches both
-   * the original and ASCII-folded forms. `hasMore` is INSPIRE's `links.next`.
-   */
+  /** One page of institutions, including departments with their own records. */
   async searchInstitutions(
-    params: InstitutionSearchParams,
+    params: NamedSearchParams,
     call: InspireCall,
   ): Promise<InstitutionSearchPage> {
-    const envelope = await this.send(
+    const { envelope, ...selection } = await this.searchNamed<RawInstitutionMetadata>(
       '/institutions',
+      params,
+      call,
+    );
+    return {
+      ...selection,
+      total: envelope.hits.total,
+      hasMore: Boolean(envelope.links?.next),
+      institutions: envelope.hits.hits.map(toInstitutionRecord),
+    };
+  }
+
+  /** One conference page. Ordering by opening date imposes no date restriction. */
+  async searchConferences(params: ConferenceSearchParams, call: InspireCall) {
+    const q = conferenceQuery(params);
+    const envelope = await this.send(
+      '/conferences',
       {
-        q: prepareNamedSearchQuery(params.query, 'legacy_ICN').q,
-        fields: INSTITUTION_FIELDS,
+        q,
+        sort: { relevance: undefined, earliest: 'dateasc', latest: 'datedesc' }[params.sort],
+        fields: CONFERENCE_FIELDS,
         size: params.size,
         page: params.page,
       },
       call,
-      'searchInstitutions',
-      parseSearchEnvelope<RawInstitutionMetadata>,
+      'searchConferences',
+      parseSearchEnvelope<RawConferenceMetadata>,
     );
     return {
+      q,
       total: envelope.hits.total,
       hasMore: Boolean(envelope.links?.next),
-      institutions: envelope.hits.hits.map(toInstitutionRecord),
+      conferences: envelope.hits.hits.map(toConferenceRecord),
     };
   }
 
@@ -1488,26 +1780,11 @@ export class InspireService {
     call.ctx.log.debug('INSPIRE request', { inspireOperation: operation, path });
     return withRetry(
       async (attempt) => {
-        try {
-          const response = await this.pacer.run(
-            (signal) => this.exchange(url, signal, call.deadline, exchange, attemptTimeoutMs),
-            {
-              signal: attempt.signal,
-              maxWaitMs: attempt.remainingMs,
-            },
-          );
-          return read(response);
-        } catch (error) {
-          if (
-            options.mapAttemptError &&
-            !call.ctx.signal.aborted &&
-            !call.signal?.aborted &&
-            !attempt.signal.aborted
-          ) {
-            throw options.mapAttemptError(error);
-          }
-          throw error;
-        }
+        const response = await this.pacer.run(
+          (signal) => this.exchange(url, signal, call.deadline, exchange, attemptTimeoutMs),
+          { signal: attempt.signal, maxWaitMs: attempt.remainingMs },
+        );
+        return read(response);
       },
       {
         operation: `InspireService.${operation}`,

@@ -3,11 +3,12 @@
  * return. Absent upstream fields stay absent (conditional spreads), never filled
  * with invented values. Titles and abstracts are converted from publisher markup
  * to text (`markupToText`) before snippets are cut and titles de-duplicated;
- * every other string is copied verbatim.
+ * printed affiliation fallbacks exclude embedded email addresses.
  * @module services/inspire/normalize
  */
 
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { isRecid } from './identifiers.js';
 import { containsMarkup, markupToText } from './markup-to-text.js';
 import type {
   AuthorPosition,
@@ -95,7 +96,8 @@ const strings = (list: readonly unknown[] | undefined): string[] =>
     return value === undefined ? [] : [value];
   });
 
-const trimmedStrings = (list: readonly unknown[] | undefined): string[] =>
+/** Nonblank string entries, trimmed in source order. */
+export const trimmedStrings = (list: readonly unknown[] | undefined): string[] =>
   (list ?? []).flatMap((item) => {
     const value = trimmed(item);
     return value === undefined ? [] : [value];
@@ -105,6 +107,11 @@ const values = (list: readonly RawValue[] | undefined): string[] =>
   strings((list ?? []).map((item) => item.value));
 
 const unique = (list: string[]): string[] => [...new Set(list)];
+
+function optionalStrings(list: readonly unknown[] | undefined): string[] | undefined {
+  const entries = strings(list);
+  return entries.length ? entries : undefined;
+}
 
 /** The trailing record number of an INSPIRE `$ref` URL. */
 const recidFromRef = (ref: RawRef | undefined): string | undefined =>
@@ -130,7 +137,7 @@ export function readRecid(...candidates: unknown[]): string | undefined {
 }
 
 /** The recid of a record the output names: `control_number`, else the hit `id`; unreadable without one. */
-function recidOf(controlNumber: unknown, hitId: unknown): string {
+export function recidOf(controlNumber: unknown, hitId: unknown): string {
   const recid = readRecid(controlNumber, hitId);
   if (recid === undefined) {
     throw serviceUnavailable('INSPIRE returned a record without a readable recid.', {
@@ -140,7 +147,10 @@ function recidOf(controlNumber: unknown, hitId: unknown): string {
   return recid;
 }
 
-const urls = (list: readonly RawUrl[] | undefined): { description?: string; url: string }[] =>
+/** Recorded URLs with their descriptions, omitting entries without a URL. */
+export const urls = (
+  list: readonly RawUrl[] | undefined,
+): { description?: string; url: string }[] =>
   (list ?? []).flatMap((entry) => {
     const url = str(entry.value);
     return url === undefined ? [] : [{ url, ...opt('description', str(entry.description)) }];
@@ -190,8 +200,9 @@ function pickAbstract(
   return stillMarked;
 }
 
-const titlesOf = (titles: readonly { title?: string }[] | undefined): string[] =>
-  strings((titles ?? []).map((t) => textOf(t.title)));
+/** Readable titles in source order, excluding blank or markup-only values. */
+export const titlesOf = (titles: readonly { title?: string }[] | undefined): string[] =>
+  (titles ?? []).flatMap((t) => textOf(t.title) ?? []);
 
 function pageRange(info: RawPublicationInfo): string | undefined {
   const start = str(info.page_start);
@@ -355,6 +366,9 @@ export function toLiteratureHit(hit: RawHit<RawLiteratureMetadata>): LiteratureH
   return {
     recid: recidOf(m.control_number, hit.id),
     title: titlesOf(m.titles)[0] ?? '',
+    ...opt('languages', optionalStrings(m.languages)),
+    subjects: unique(strings((m.inspire_categories ?? []).map((c) => c.term))),
+    ...opt('refereed', bool(m.refereed)),
     ...(m.withdrawn === true ? { withdrawn: true as const } : {}),
     ...(firstAuthorName
       ? {
@@ -378,10 +392,38 @@ export function toLiteratureHit(hit: RawHit<RawLiteratureMetadata>): LiteratureH
   };
 }
 
+/** Printed addresses can include contacts even when no email field was requested. */
+function printedAffiliation(value: string): string[] {
+  if (!value.includes('@')) return [value];
+  // Split at opening delimiters so Lab(contact) keeps Lab and the closing delimiter leaves with the contact.
+  const parts = value.split(/([\s,;<([]+)/u);
+  const kept: string[] = [];
+  let separator = '';
+  for (const [i, part] of parts.entries()) {
+    if (i % 2) {
+      separator = part;
+    } else if (part && !part.includes('@') && !/^e-?mail:?$/i.test(part)) {
+      if (kept.length) kept.push(separator);
+      kept.push(part);
+    }
+  }
+  const text = kept.join('');
+  return /[\p{L}\p{N}]/u.test(text) ? [text] : [];
+}
+
 /** A contributor or thesis supervisor; unnamed entries are dropped. */
 function toPaperAuthor(author: RawLiteratureAuthor): PaperAuthor[] {
   const name = str(author.full_name);
   if (name === undefined) return [];
+  const affiliations = (author.affiliations ?? []).flatMap(({ value, record }) => {
+    const name = str(value);
+    const ref = str(record?.$ref);
+    const recid = ref === undefined ? undefined : INSTITUTION_REF.exec(ref)?.[1];
+    return name === undefined ? [] : [{ name, ...opt('recid', recid) }];
+  });
+  const printed = affiliations.length
+    ? []
+    : values(author.raw_affiliations).flatMap(printedAffiliation);
   return [
     {
       name,
@@ -389,12 +431,8 @@ function toPaperAuthor(author: RawLiteratureAuthor): PaperAuthor[] {
       ...opt('recid', recidFromRef(author.record)),
       ...opt('bai', idOf(author.ids, 'INSPIRE BAI')),
       ...opt('orcid', idOf(author.ids, 'ORCID')),
-      affiliations: (author.affiliations ?? []).flatMap(({ value, record }) => {
-        const name = str(value);
-        const ref = str(record?.$ref);
-        const recid = ref === undefined ? undefined : INSTITUTION_REF.exec(ref)?.[1];
-        return name === undefined ? [] : [{ name, ...opt('recid', recid) }];
-      }),
+      affiliations,
+      ...opt('rawAffiliations', printed.length ? printed : undefined),
     },
   ];
 }
@@ -515,6 +553,10 @@ export function toPaperLookup(
 ): PaperLookup {
   const recid = recidOf(m.control_number, hitId);
   const [title = '', ...otherTitles] = titlesOf(m.titles);
+  const translations = (m.title_translations ?? []).flatMap((entry) => {
+    const title = textOf(entry.title);
+    return title ? [{ title, ...opt('language', str(entry.language)) }] : [];
+  });
   const abstract = pickAbstract(m.abstracts);
   const arxiv = m.arxiv_eprints?.find((e) => str(e.value));
   const authors = (m.authors ?? []).flatMap(toPaperAuthor);
@@ -532,6 +574,8 @@ export function toPaperLookup(
       ...(m.withdrawn === true ? { withdrawn: true as const } : {}),
       title,
       alternateTitles: unique(otherTitles.filter((t) => t !== title)),
+      ...opt('languages', optionalStrings(m.languages)),
+      ...opt('titleTranslations', translations.length ? translations : undefined),
       ...(abstract ? { abstract: abstract.value, ...opt('abstractSource', abstract.source) } : {}),
       authorCount: num(m.author_count) ?? authors.length,
       authorOffset,
@@ -664,6 +708,11 @@ export function splitCitationEntries(text: string, format: CitationExportFormat)
 
 const PRIMARY_ID_SCHEMAS = new Set(['INSPIRE BAI', 'ORCID', 'INSPIRE ID']);
 
+const experimentRecid = (record: RawRef | undefined): string | undefined =>
+  str(record?.$ref)?.match(
+    /^https:\/\/inspirehep\.net\/(?:api\/)?experiments\/(\d{1,10})\/?$/,
+  )?.[1];
+
 export function toAuthorProfile(hit: RawHit<RawAuthorMetadata>): AuthorProfile {
   const m = hit.metadata ?? {};
   const recid = recidOf(m.control_number, hit.id);
@@ -684,6 +733,8 @@ export function toAuthorProfile(hit: RawHit<RawAuthorMetadata>): AuthorProfile {
     recid,
     name: str(m.name?.value) ?? '',
     ...opt('preferredName', str(m.name?.preferred_name)),
+    ...opt('nativeNames', optionalStrings(m.name?.native_names)),
+    ...opt('nameVariants', optionalStrings(m.name?.name_variants)),
     ...opt('bai', idOf(m.ids, 'INSPIRE BAI')),
     ...opt('orcid', idOf(m.ids, 'ORCID')),
     ...opt('inspireId', idOf(m.ids, 'INSPIRE ID')),
@@ -696,6 +747,19 @@ export function toAuthorProfile(hit: RawHit<RawAuthorMetadata>): AuthorProfile {
     ...opt('stub', bool(m.stub)),
     currentPositions: current,
     pastPositions: past,
+    experiments: (m.project_membership ?? []).flatMap((membership) => {
+      const name = str(membership?.name);
+      if (!name || membership.hidden === true) return [];
+      return [
+        {
+          name,
+          ...opt('recid', experimentRecid(membership.record)),
+          ...opt('current', bool(membership.current)),
+          ...opt('startDate', str(membership.start_date)),
+          ...opt('endDate', str(membership.end_date)),
+        },
+      ];
+    }),
     arxivCategories: strings(m.arxiv_categories),
     advisors: (m.advisors ?? []).flatMap((a) => {
       const name = str(a.name);
@@ -826,6 +890,10 @@ export function toExperimentRecord(hit: RawHit<RawExperimentMetadata>): Experime
     ...opt('description', str(m.description)),
     urls: urls(m.urls),
     nameVariants: strings(m.name_variants),
+    relatedRecords: (m.related_records ?? []).flatMap((related) => {
+      const recid = experimentRecid(related?.record);
+      return recid === undefined ? [] : [{ recid, ...opt('relation', str(related.relation)) }];
+    }),
     ...opt('core', bool(m.core)),
     ...opt('literatureQuery', experimentLiteratureQuery(legacyName)),
   };
@@ -906,14 +974,35 @@ function toBreakdownCounts(buckets: readonly RawFacetBucket[] | undefined): Brea
   });
 }
 
-/**
- * Literature breakdown facets from `/literature/facets` (no `facet_name`).
- * Preserves INSPIRE's descending order on the four string facets, parses years
- * from `earliest_date` `key_as_string` (`/^\d{4}$/`, never `key` epoch-ms) in
- * ascending order, and drops `author`, `author_count`, and `rpp`.
- */
+function positiveCount(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/** Author keys join recid and display name at the first underscore. */
+function topAuthors(
+  buckets: readonly RawFacetBucket[] | undefined,
+): LiteratureBreakdown['authors'] {
+  const authors = [];
+  for (const bucket of buckets ?? []) {
+    const key = str(bucket?.key);
+    const papers = positiveCount(bucket?.doc_count);
+    if (!key || papers === undefined) continue;
+    const separator = key.indexOf('_');
+    if (separator < 1) continue;
+    const recid = key.slice(0, separator);
+    const name = trimmed(key.slice(separator + 1));
+    if (!isRecid(recid) || !name) continue;
+    authors.push({ recid, name, papers });
+    if (authors.length === 20) break;
+  }
+  return authors.length ? authors : undefined;
+}
+
+/** Preserve terms in INSPIRE order. Parse years from key_as_string, never epoch-ms key. */
 export function toLiteratureBreakdown(body: RawLiteratureBreakdownResponse): LiteratureBreakdown {
   const agg = body.aggregations;
+  const authors = topAuthors(agg.author?.buckets);
+  const bound = positiveCount(agg.author?.doc_count_error_upper_bound);
   const years: BreakdownYear[] = (agg.earliest_date?.buckets ?? [])
     .flatMap((bucket) => {
       const yearText = str(bucket.key_as_string);
@@ -930,6 +1019,18 @@ export function toLiteratureBreakdown(body: RawLiteratureBreakdownResponse): Lit
     subjects: toBreakdownCounts(agg.subject?.buckets),
     years,
     collaborations: toBreakdownCounts(agg.collaboration?.buckets),
+    ...opt(
+      'collaborationsMaxUndercount',
+      positiveCount(agg.collaboration?.doc_count_error_upper_bound),
+    ),
     arxivCategories: toBreakdownCounts(agg.arxiv_categories?.buckets),
+    ...opt(
+      'arxivCategoriesMaxUndercount',
+      positiveCount(agg.arxiv_categories?.doc_count_error_upper_bound),
+    ),
+    ...(authors && (bound === undefined || authors.some((a) => a.papers > bound))
+      ? { authors }
+      : {}),
+    ...opt('authorsMaxUndercount', bound),
   };
 }

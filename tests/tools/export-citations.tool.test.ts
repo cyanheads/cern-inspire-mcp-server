@@ -983,10 +983,54 @@ describe('declared error contracts', () => {
     expect(queryDesc).toContain('CMS:2012qbp');
   });
 
-  it('surfaces HTTP 502 on the wire as non-retried export_too_slow with recovery hint', async () => {
-    h.route('/literature', new Response('Bad Gateway', { status: 502 }));
+  it.each(['bibtex', 'latex-eu', 'latex-us'] as const)(
+    'recovers %s on the same page without repeating a successful count',
+    async (format) => {
+      for (const status of [502, 504]) {
+        h.route('/literature', new Response('temporary failure', { status }), {
+          once: true,
+          when: (params) => params.has('format'),
+        });
+      }
+      h.route('/literature', pagedLiterature(['ATLAS:2012yve', 'Maldacena:1997re']));
+      const result = await settleWithFakeTimers(() =>
+        run({ query: 't higgs', format, page: 2, size: 1 }),
+      );
+      if (!result.ok) throw result.error;
+      expect(structured<Output>(result.value).entries.map((entry) => entry.texkey)).toEqual([
+        'Maldacena:1997re',
+      ]);
+      expect(bodyText(result.value)).toContain('Maldacena:1997re');
+      expect(h.requests.filter((r) => !r.params.has('format'))).toHaveLength(1);
+      const pages = h.requests.filter((r) => r.params.has('format'));
+      expect(pages).toHaveLength(3);
+      expect(new Set(pages.map((r) => r.url.href)).size).toBe(1);
+    },
+  );
 
-    const result = await run({ query: 'collaboration:ATLAS', size: 100 });
+  it.each([
+    { page: 1, size: 1 },
+    { page: 2, size: 50 },
+  ])('does not suggest changing size for $page/$size', async ({ page, size }) => {
+    h.route('/literature', new Response('Bad Gateway', { status: 502 }), {
+      when: (params) => params.has('format'),
+    });
+    h.route('/literature', pagedLiterature(HIGGS_REFERENCE_TEXKEYS));
+    const result = await settleWithFakeTimers(() => run({ query: 't higgs', page, size }));
+    if (!result.ok) throw result.error;
+    const error = errorEnvelope(result.value);
+    expect(error.data).toMatchObject({ reason: 'export_too_slow', size, retryAttempts: 3 });
+    expect(error.data?.recovery?.hint).toContain('same page and size');
+    expect(fullText(result.value)).not.toContain('smaller size');
+  });
+
+  it('surfaces exhausted HTTP 502 on the wire as export_too_slow with recovery hint', async () => {
+    h.route('/literature', new Response('Bad Gateway', { status: 502 }));
+    const outcome = await settleWithFakeTimers(() =>
+      run({ query: 'collaboration:ATLAS', size: 100 }),
+    );
+    if (!outcome.ok) throw outcome.error;
+    const result = outcome.value;
 
     const error = errorEnvelope(result);
     expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
@@ -997,7 +1041,7 @@ describe('declared error contracts', () => {
     });
     expect(error.data?.recovery?.hint).toContain('smaller size');
     expect(fullText(result)).toContain('reason export_too_slow');
-    expect(h.requests).toHaveLength(1);
+    expect(h.requests).toHaveLength(3);
   });
 
   it('routes an unreadable body to a later retry of the same page and size, never a smaller size that shifts the page', () => {

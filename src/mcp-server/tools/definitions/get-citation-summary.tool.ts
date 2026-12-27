@@ -299,6 +299,7 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
     const inspire = getInspireService();
     const call = inspire.beginCall(ctx);
     const notices: string[] = [];
+    let zeroHint: string | undefined;
 
     let target: {
       kind: 'author' | 'query';
@@ -323,6 +324,7 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
           { author: input.author, matchedAs: route.matchedAs },
         );
       }
+      if (resolved.mergeNotice) notices.push(resolved.mergeNotice);
       target = {
         kind: 'author',
         authorRecid: resolved.recid,
@@ -335,6 +337,7 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
       );
       if (normalized?.changed) notices.push(curlyQuoteNotice(sent.query));
       notices.push(...sent.notices);
+      zeroHint = sent.zeroHint;
       target = { kind: 'query', query: sent.query };
     }
     ctx.enrich.echo(target.query);
@@ -358,6 +361,7 @@ export const getCitationSummaryTool = tool('cern_inspire_get_citation_summary', 
         notices.push('Literature queries do not match ORCIDs; pass the ORCID as author instead.');
       }
     }
+    if (summary.matchedRecords === 0 && zeroHint) notices.push(zeroHint);
     if (series.status === 'skipped') {
       const ignored = conjunction.format(
         series.ignoredFilters.map((f) => IGNORED_FILTER_INPUTS[f]),

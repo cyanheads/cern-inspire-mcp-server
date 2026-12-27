@@ -53,6 +53,12 @@ const contributorFields = {
       'INSPIRE BAI (e.g. Edward.Witten.1), when known; pass as author to cern_inspire_get_citation_summary.',
     ),
   orcid: z.string().optional().describe('ORCID, when known.'),
+  rawAffiliations: z
+    .array(z.string().describe('Printed affiliation text with email addresses removed.'))
+    .optional()
+    .describe(
+      'Printed text when no affiliation names are recorded. It carries no institution recid or guaranteed aff match. Search by name with cern_inspire_search_institutions.',
+    ),
   affiliations: z
     .array(
       z
@@ -132,6 +138,26 @@ export const paperDossierSchema = z.object({
     .describe(
       'Title as text: publisher HTML, JATS, and MathML converted (scripts as _x or ^{xy}), LaTeX left as published.',
     ),
+  languages: z
+    .array(z.string().describe('Recorded language code.'))
+    .optional()
+    .describe(
+      'Paper languages in record order, independent of title language. Absent when unknown.',
+    ),
+  titleTranslations: z
+    .array(
+      z
+        .object({
+          title: z.string().describe('Title converted to text like the primary title.'),
+          language: z
+            .string()
+            .optional()
+            .describe('Language tag as recorded, which may not match the text.'),
+        })
+        .describe('An original or translated title.'),
+    )
+    .optional()
+    .describe('Titles INSPIRE lists as translations, which can include the original title.'),
   alternateTitles: z
     .array(z.string().describe('An alternate title.'))
     .describe(
@@ -220,7 +246,9 @@ export const paperDossierSchema = z.object({
           conferenceRecid: z
             .string()
             .optional()
-            .describe('INSPIRE conference record ID, when linked.'),
+            .describe(
+              'INSPIRE conference record ID, when linked. Pass as query to cern_inspire_search_conferences.',
+            ),
           parentRecid: z
             .string()
             .optional()
@@ -517,7 +545,10 @@ function renderAuthor(a: PaperDossierOutput['authors'][number]): string {
           )
           .join('; ')}`
       : '';
-  return `- **${inline(a.name)}**${a.roles === undefined ? '' : ` — roles: ${a.roles.map(inline).join(', ') || 'not recorded'}`}${ids.length > 0 ? ` (${ids.join(' · ')})` : ''}${affiliations}`;
+  const printed = a.rawAffiliations
+    ? ` — affiliations as printed: ${a.rawAffiliations.map(inline).join('; ')}`
+    : '';
+  return `- **${inline(a.name)}**${a.roles === undefined ? '' : ` — roles: ${a.roles.map(inline).join(', ') || 'not recorded'}`}${ids.length > 0 ? ` (${ids.join(' · ')})` : ''}${affiliations}${printed}`;
 }
 
 function renderReference(ref: NonNullable<PaperDossierOutput['references']>[number]): string {
@@ -670,6 +701,13 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
   if (paper.alternateTitles.length > 0) {
     lines.push(`**Alternate titles:** ${paper.alternateTitles.map(inline).join(' / ')}`);
   }
+  if (paper.languages) lines.push(`**Languages:** ${paper.languages.map(inline).join(', ')}`);
+  if (paper.titleTranslations) {
+    lines.push('**Original or translated titles (tags as recorded):**');
+    for (const { title, language } of paper.titleTranslations) {
+      lines.push(`- ${atLineStart(inline(title))}${language ? ` (${inline(language)})` : ''}`);
+    }
+  }
 
   if (paper.publications.length > 0) {
     lines.push('', '### Publication', ...paper.publications.map(renderPublication));
@@ -794,7 +832,7 @@ function renderPaperDossier(paper: PaperDossierOutput): string {
 export const getPaperTool = tool('cern_inspire_get_paper', {
   title: 'Get INSPIRE paper',
   description:
-    "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, DOI, or texkey: withdrawn status, INSPIRE public notes, related literature records, contributors and thesis supervisors with affiliations (names and institution recids when linked) and recorded roles, thesis degree details, public attached-document links and identifiers, abstract, publication references with material qualifiers and conference/proceedings links, arXiv and DOI identifiers with non-publication DOI material qualifiers, keywords, subjects, citation counts, linked experiments, texkeys, optional ordered reference list (linked and unlinked citations via max_references and reference_offset), and whether HEPData holds its numerical tables (record DOI, latest version, table count, hepdata.net link). Also returns ready-made literature queries for the papers citing it and for its INSPIRE-linked references only. Large collaboration papers can list thousands of authors; max_authors sets the page budget while authorCount gives the full number.",
+    "Fetch one paper's full INSPIRE-HEP record by recid, arXiv ID, DOI, or texkey: paper languages, original or translated titles, withdrawn status, INSPIRE public notes, related literature records, contributors and thesis supervisors with affiliations (names and institution recids when linked, printed text when names are missing) and recorded roles, thesis degree details, public attached-document links and identifiers, abstract, publication references with material qualifiers and conference/proceedings links, arXiv and DOI identifiers with non-publication DOI material qualifiers, keywords, subjects, citation counts, linked experiments, texkeys, optional ordered reference list (linked and unlinked citations via max_references and reference_offset), and whether HEPData holds its numerical tables (record DOI, latest version, table count, hepdata.net link). Also returns ready-made literature queries for the papers citing it and for its INSPIRE-linked references only. Large collaboration papers can list thousands of authors; max_authors sets the page budget while authorCount gives the full number.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     paper: paperInput,

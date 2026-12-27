@@ -74,7 +74,7 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'free text',
       meaning:
-        'Bare words search every field, which matches broadly; prefer a field operator below for titles, authors, or collaborations.',
+        'Bare words search all fields. Literature and HEPData queries double-quote compounds such as "J/psi" and "R-parity" at the start of a clause so INSPIRE does not read the prefix as a field operator. For spaced terms, supply your own quotes, e.g. "R parity violation". Use the operators below to narrow the search.',
       example: 'higgs boson discovery',
     },
     {
@@ -105,6 +105,12 @@ const REFERENCE: Record<Topic, Entry[]> = {
       example: 'supervisors.recid:999108',
     },
     { term: 't WORDS', meaning: 'Title words.', example: 't higgs boson' },
+    {
+      term: 'languages:CODE',
+      meaning:
+        'Papers with a recorded language code, such as ru for Russian. The title may appear in another language.',
+      example: 'languages:ru',
+    },
     {
       term: 'fulltext "PHRASE"',
       meaning: 'Phrase in full text where INSPIRE indexes it.',
@@ -162,7 +168,7 @@ const REFERENCE: Record<Topic, Entry[]> = {
     {
       term: 'publication_info.cnum:CNUM',
       meaning:
-        "A conference's contributions, by the conference number (CNUM) cern_inspire_get_paper reports in publications[].cnum. Spell out the field path: cnum CNUM and cnum:CNUM match nothing.",
+        "Find a conference's contributions by its conference number (CNUM). cern_inspire_search_conferences returns the literatureQuery, and cern_inspire_get_paper reports the CNUM in publications[].cnum. In literature queries spell out the field path because cnum CNUM and cnum:CNUM match nothing.",
       example: 'publication_info.cnum:C22-07-06.1',
     },
     { term: 'eprint ID', meaning: 'arXiv eprint number.', example: 'eprint 1207.7214' },
@@ -179,7 +185,8 @@ const REFERENCE: Record<Topic, Entry[]> = {
     },
     {
       term: 'doi:DOI',
-      meaning: 'DOI, matched case-insensitively.',
+      meaning:
+        'DOI, matched case-insensitively. Literature queries double-quote exact DOI values in doi:DOI, doi DOI and find doi DOI clauses to keep punctuation literal. Queries with * or ? wildcards stay as written.',
       example: 'doi:10.1016/j.physletb.2012.08.020',
     },
     {
@@ -249,6 +256,12 @@ const REFERENCE: Record<Topic, Entry[]> = {
     },
   ],
   identifiers: [
+    {
+      term: 'CNUM',
+      meaning:
+        'Conference number. Pass it or the conference recid to cern_inspire_search_conferences. Use the returned literatureQuery to find contributions.',
+      example: 'C22-07-06.1',
+    },
     {
       term: 'recid',
       meaning:

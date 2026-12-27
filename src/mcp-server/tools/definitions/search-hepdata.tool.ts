@@ -18,6 +18,7 @@ import {
   pastLastPageNotice,
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
+import { quoteQueryTerms } from '@/mcp-server/tools/quote-query-terms.js';
 import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import { callerEcho, identifier, inline, printUrl, quote } from '@/utils/render.js';
 
@@ -160,7 +161,10 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
       .describe(
         'The page number to request next, with the same size, when one exists within the 10,000-result window.',
       ),
-    notice: z.string().optional().describe('Guidance on an empty or paged result.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('Query rewrites and guidance on an empty or paged result.'),
   },
   enrichmentTrailer: {
     nextPage: { label: 'Next page' },
@@ -219,10 +223,9 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
     ctx.enrich.total(0);
 
     const normalized = normalizeQueryQuotes(input.query);
-    const query = normalized.query;
 
     // The data collection runs INSPIRE's literature query parser, which reads an empty clause as free text.
-    if (hasEmptyQueryField(query)) {
+    if (hasEmptyQueryField(normalized.query)) {
       throw ctx.fail(
         'invalid_query',
         'A recognized INSPIRE field clause has no value; use "t higgs", for example.',
@@ -237,9 +240,13 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
     }
 
     const inspire = getInspireService();
+    const call = inspire.beginCall(ctx);
+    const resolved = await inspire.resolveMergeSelectors(normalized.query, '/data', call);
+    const sent = quoteQueryTerms(resolved.query, 'data');
+    const { query } = sent;
     const result = await inspire.searchHepdata(
       { query, sort: input.sort, page: input.page, size: input.size },
-      inspire.beginCall(ctx),
+      call,
     );
     ctx.enrich.total(result.total);
     ctx.enrich({ shown: result.records.length });
@@ -252,6 +259,8 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
     const notices: string[] = [
       ...(reduction ? [reduction] : []),
       ...(normalized.changed ? [curlyQuoteNotice(query)] : []),
+      ...resolved.notices,
+      ...sent.notices,
     ];
     if (result.records.length === 0) {
       notices.push(
@@ -261,6 +270,7 @@ export const searchHepdataTool = tool('cern_inspire_search_hepdata', {
       );
     }
 
+    if (result.total === 0 && sent.zeroHint) notices.push(sent.zeroHint);
     if (result.hasMore) {
       const nextPage = input.page + 1;
       const reachable = nextPage * input.size <= RESULT_WINDOW;

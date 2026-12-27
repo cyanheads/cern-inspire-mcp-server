@@ -128,9 +128,9 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
     {
       reason: 'export_too_slow',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'INSPIRE timed out or returned HTTP 502 while rendering citation entries for this page size.',
+      when: 'INSPIRE timed out or returned HTTP 502 or 504 rendering citations after retries.',
       recovery:
-        'Retry cern_inspire_export_citations with a smaller size (for example 50 or 25), or narrow the query before paging.',
+        'Retry cern_inspire_export_citations with a smaller size on the first page, or narrow the query before paging.',
       retryable: false,
       thrownBy: 'service',
     },
@@ -238,6 +238,8 @@ export const exportCitationsTool = tool('cern_inspire_export_citations', {
     ];
     if (shown === 0) {
       notices.push(emptyPageNotice({ ...input, query: sent.query }, result.total));
+      if (sent.zeroHint && (result.total === 0 || result.total === undefined))
+        notices.push(sent.zeroHint);
     }
 
     if (result.truncated) {

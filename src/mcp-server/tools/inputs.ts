@@ -17,7 +17,12 @@ import {
   PAPER_ID_PATTERN,
   stripArxivVersion,
 } from '@/services/inspire/identifiers.js';
-import { QUERY_FIELDS, queryTokens, singleQuoteEnd } from '@/services/inspire/query-tokens.js';
+import {
+  DOI_PREFIX,
+  QUERY_FIELDS,
+  queryTokens,
+  singleQuoteEnd,
+} from '@/services/inspire/query-tokens.js';
 import type { FacetFilters } from '@/services/inspire/types.js';
 import { DOCUMENT_TYPES, SUBJECTS } from '@/services/inspire/vocabulary.js';
 import { callerEcho } from '@/utils/render.js';
@@ -55,15 +60,23 @@ export function normalizeQueryQuotes(query: string): { changed: boolean; query: 
   let parts: string[] | undefined;
   let last = 0;
   let tokenStart = 0;
+  let doi: boolean | undefined;
   for (let i = 0; i < query.length; i++) {
     const char = query.charAt(i);
     if (char === '"' || (char === '/' && (i === tokenStart || query[i - 1] === ':'))) {
+      doi ??= DOI_PREFIX.test(query.slice(tokenStart, i));
+      if (doi) continue;
       for (i++; i < query.length; i++) {
         if (query[i] === '\\') i++;
         else if (query[i] === char) break;
       }
     } else if (char === '(' || char === ')' || /\s/.test(char)) {
+      if (char === '(' || char === ')') {
+        doi ??= DOI_PREFIX.test(query.slice(tokenStart, i));
+        if (doi) continue;
+      }
       tokenStart = i + 1;
+      doi = undefined;
     } else if (isCurlyDoubleQuote(query.charCodeAt(i))) {
       parts ??= [];
       parts.push(query.slice(last, i), '"');
@@ -89,9 +102,12 @@ export function hasEmptyQueryField(query: string): boolean {
   const tokens: string[] = [];
   let start = 0;
   let firstColon = -1;
+  let doi: boolean | undefined;
   for (let i = 0; i < query.length; i++) {
     const char = query.charAt(i);
     if (char === '"' || (char === '/' && (i === start || query[i - 1] === ':'))) {
+      doi ??= DOI_PREFIX.test(query.slice(start, i));
+      if (doi) continue;
       const quote = char;
       for (i++; i < query.length; i++) {
         if (query[i] === '\\') i++;
@@ -104,16 +120,15 @@ export function hasEmptyQueryField(query: string): boolean {
       // A nonempty unquoted colon-bearing token (DOI, URL, nested selector) is opaque.
       const quotedValue =
         firstColon >= start && (query[firstColon + 1] === '"' || query[firstColon + 1] === "'");
-      if (
-        (char === '(' || char === ')') &&
-        firstColon >= start &&
-        firstColon < i - 1 &&
-        !quotedValue
-      )
-        continue;
+      if (char === '(' || char === ')') {
+        if (firstColon >= start && firstColon < i - 1 && !quotedValue) continue;
+        doi ??= DOI_PREFIX.test(query.slice(start, i));
+        if (doi) continue;
+      }
       if (start < i) tokens.push(query.slice(start, i).toLowerCase());
       if (char === '(' || char === ')') tokens.push(char);
       start = i + 1;
+      doi = undefined;
     } else if (char === ':' && firstColon < start) {
       firstColon = i;
     }

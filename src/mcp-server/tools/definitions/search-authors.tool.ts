@@ -1,6 +1,6 @@
 /**
  * @fileoverview cern_inspire_search_authors — one page of INSPIRE-HEP author
- * profiles by name, BAI, ORCID, INSPIRE ID, or author recid: positions,
+ * profiles by name, BAI, ORCID, INSPIRE ID, or author recid: native names, positions, experiments,
  * identifiers, advisors, arXiv categories, and the literature query that
  * selects each person's papers. Returns ranked candidates; never auto-picks
  * among namesakes.
@@ -18,6 +18,7 @@ import {
 } from '@/mcp-server/tools/inputs.js';
 import type { AuthorMatch } from '@/services/inspire/identifiers.js';
 import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
+import type { AuthorProfile } from '@/services/inspire/types.js';
 import { atLineStart, callerEcho, identifier, inline, printUrl } from '@/utils/render.js';
 
 const positionSchema = z
@@ -45,6 +46,10 @@ const authorProfileSchema = z
       .describe('INSPIRE author record ID; pass to cern_inspire_get_citation_summary.'),
     name: z.string().describe('Name as INSPIRE records it, "Last, First".'),
     preferredName: z.string().optional().describe('Preferred display name, when recorded.'),
+    nativeNames: z
+      .array(z.string().describe('Name in its recorded script.'))
+      .optional()
+      .describe('Native names as INSPIRE records them.'),
     bai: z
       .string()
       .optional()
@@ -73,6 +78,27 @@ const authorProfileSchema = z
       .describe('True when the profile is an unclaimed stub generated from paper metadata.'),
     currentPositions: z.array(positionSchema).describe('Positions marked current.'),
     pastPositions: z.array(positionSchema).describe('Earlier positions.'),
+    experiments: z
+      .array(
+        z
+          .object({
+            name: z.string().describe('Membership name, which may differ from the legacy name.'),
+            recid: z
+              .string()
+              .optional()
+              .describe(
+                'Linked experiment ID. Pass to cern_inspire_search_experiments for its legacy name and literature query.',
+              ),
+            current: z
+              .boolean()
+              .optional()
+              .describe("INSPIRE's recorded current flag, independent of the dates."),
+            startDate: z.string().optional().describe('Membership start date, when recorded.'),
+            endDate: z.string().optional().describe('Membership end date, when recorded.'),
+          })
+          .describe('One membership period.'),
+      )
+      .describe('Visible experiment memberships in recorded order, including repeat periods.'),
     arxivCategories: z
       .array(z.string().describe('arXiv category.'))
       .describe('arXiv categories the person publishes in.'),
@@ -150,27 +176,47 @@ const MIN_SURNAME_PART = 3;
  * two-letter surname still needs the whole run. The match may sit anywhere in the
  * query, since a free-text name arrives as "Last, First", "First Last", or a bare surname.
  */
-function carriesQueriedSurname(query: string, authors: readonly { name: string }[]): boolean {
+function carriesQueriedSurname(query: string, authors: readonly AuthorProfile[]): boolean {
   const queryParts = nameParts(query);
+  if (!queryParts.length) return false;
   const queryRun = ` ${queryParts.join(' ')} `;
-  return authors.some((a) => {
-    const family = nameParts(a.name.split(',')[0] ?? '');
+  const compact = queryParts.join('');
+  const matchesFamily = (name: string) => {
+    const family = nameParts(name.split(',', 1)[0] ?? '');
     if (family.length === 0) return false;
     return (
       queryRun.includes(` ${family.join(' ')} `) ||
       family.some((part) => part.length >= MIN_SURNAME_PART && queryParts.includes(part))
     );
-  });
+  };
+  /**
+   * Without a comma, a variant's family-name position is unknown. A native
+   * token must match the whole query, or a shared given name alone could
+   * suppress the warning for a full name entered with spaces.
+   */
+  return authors.some(
+    (a) =>
+      matchesFamily(a.name) ||
+      a.nameVariants?.some((variant) =>
+        variant.includes(',') ? matchesFamily(variant) : nameParts(variant).join('') === compact,
+      ) ||
+      a.nativeNames?.some((name) => {
+        const parts = nameParts(name);
+        return parts.join('') === compact || parts.includes(compact);
+      }),
+  );
+}
+
+function dateSpan(p: Pick<PositionOutput, 'startDate' | 'endDate'>): string | undefined {
+  return p.startDate || p.endDate
+    ? `${p.startDate ? inline(p.startDate) : '?'}–${p.endDate ? inline(p.endDate) : ''}`
+    : undefined;
 }
 
 function renderPosition(p: PositionOutput): string {
-  const span =
-    p.startDate || p.endDate
-      ? `${p.startDate ? inline(p.startDate) : '?'}–${p.endDate ? inline(p.endDate) : ''}`
-      : undefined;
   const details = [
     p.rank && inline(p.rank),
-    span,
+    dateSpan(p),
     p.institutionRecid && `institution recid ${p.institutionRecid}`,
   ].filter(Boolean);
   return `- ${atLineStart(inline(p.institution))}${details.length > 0 ? ` (${details.join(' · ')})` : ''}`;
@@ -181,6 +227,7 @@ function renderAuthor(a: AuthorProfileOutput, position: number): string[] {
     ? `${inline(a.name)} (preferred: ${inline(a.preferredName)})`
     : inline(a.name);
   const lines = [`### ${position}. ${heading || '(unnamed)'}`];
+  if (a.nativeNames) lines.push(`**Native names:** ${a.nativeNames.map(inline).join('; ')}`);
 
   const ids = [
     `**recid:** ${a.recid}`,
@@ -203,6 +250,19 @@ function renderAuthor(a: AuthorProfileOutput, position: number): string[] {
   }
   if (a.pastPositions.length > 0) {
     lines.push('**Past positions:**', ...a.pastPositions.map(renderPosition));
+  }
+  if (a.experiments.length > 0) {
+    lines.push(
+      '**Experiments:**',
+      ...a.experiments.map((e) => {
+        const details = [
+          dateSpan(e),
+          e.current !== undefined && `current (INSPIRE): ${e.current ? 'yes' : 'no'}`,
+          e.recid && `experiment recid ${e.recid}`,
+        ].filter(Boolean);
+        return `- ${atLineStart(inline(e.name))}${details.length ? ` (${details.join(' · ')})` : ''}`;
+      }),
+    );
   }
   if (a.arxivCategories.length > 0) {
     lines.push(`**arXiv categories:** ${a.arxivCategories.map(inline).join(', ')}`);
@@ -244,7 +304,7 @@ function renderAuthor(a: AuthorProfileOutput, position: number): string[] {
 export const searchAuthorsTool = tool('cern_inspire_search_authors', {
   title: 'Search INSPIRE authors',
   description:
-    "Find physicist profiles in INSPIRE-HEP by name, INSPIRE BAI, ORCID, INSPIRE ID, or author recid. Each profile carries its recid, BAI, ORCID, current and past positions, advisors, arXiv categories, links, awards, and a literatureQuery that selects the person's papers in cern_inspire_search_literature. A name returns one page of ranked candidates (a bare surname can match tens of thousands of profiles, and a less-cited namesake can rank first), so confirm the person from positions and categories before passing a bai or recid to cern_inspire_get_citation_summary, and request further pages with page before concluding the person is absent. An identifier matches exactly. Only the first 10,000 results of a query are reachable.",
+    "Find physicist profiles in INSPIRE-HEP by name, INSPIRE BAI, ORCID, INSPIRE ID, or author recid. Each profile carries its recid, BAI, ORCID, native names, current and past positions, dated experiment memberships, advisors, arXiv categories, links, awards, and a literatureQuery that selects the person's papers in cern_inspire_search_literature. A name returns one page of ranked candidates (a bare surname can match tens of thousands of profiles, and a less-cited namesake can rank first), so confirm the person from positions and categories before passing a bai or recid to cern_inspire_get_citation_summary, and request further pages with page before concluding the person is absent. An identifier matches exactly. Only the first 10,000 results of a query are reachable.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: authorQueryInput,
@@ -365,6 +425,7 @@ export const searchAuthorsTool = tool('cern_inspire_search_authors', {
     });
 
     const notices: string[] = reduction ? [reduction] : [];
+    if (result.mergeNotice) notices.push(result.mergeNotice);
     if (
       result.matchedAs === 'name' &&
       shown > 0 &&
@@ -409,7 +470,7 @@ export const searchAuthorsTool = tool('cern_inspire_search_authors', {
     }
 
     return {
-      authors: result.authors,
+      authors: result.authors.map(({ nameVariants: _variants, ...profile }) => profile),
       page: input.page,
       limit: input.limit,
       hasMore: result.hasMore,

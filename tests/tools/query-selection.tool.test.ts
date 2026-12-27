@@ -21,6 +21,7 @@ import {
   exportBody,
   facetResponder,
   jsonResponse,
+  literatureBreakdownBody,
   literatureMetadata,
   literaturePage,
   pagedLiterature,
@@ -78,25 +79,254 @@ const unrewrittenArxivForms = [
 ];
 
 describe('query characterization', () => {
-  it.each(validQueries)('forwards legitimate syntax unchanged: %s', async (query) => {
+  it.each([
+    'D-branes or dE/dx or date-added 2025 or first-author Witten',
+    't J/psi or t: not J/psi or t:(J/psi or (Type-II and R-parity))',
+    't (J/psi or upsilon) and production of J/psi',
+    'metadata.field: ((J/psi or doi:10.1234/x) and R-parity)',
+    'refersto:(doi:10.1234/x or J/psi) and t doi:10.1234/y',
+    'doi:10.1016/j.physletb.2012.08.* or doi 10.1016/x? or J/psi*',
+    'dois.value:10.1002/(A) or 10.1002/(A) or DOI:"10.1002/(A)"',
+    'doi:/foo and J\\/psi/ or "J/psi or doi:10.1023/A" or J\\/psi',
+    "t 'J/psi or upsilon' and a D'Hoker and t:J/psi",
+    'de 2024-06->2024-07 or year-2012 or da-2023 or jy-2025',
+    'find t J/psi or arxiv:(J/psi or R-parity)',
+    'refersto:t:(J/psi or R-parity) or citedby: t:(J/psi or Type-II)',
+    't: not (J/psi or (R-parity or Type-II)) and t /J\\/psi/',
+    'doi:10.1234/x->10.1234/y or t-channel:foo',
+    'title: (t:(doi:10.1234/foo) and J/psi) or t: (J/psi or doi:10.1234/foo)',
+  ])('preserves query syntax and field values in %s', async (query) => {
+    h.route('/literature', jsonResponse(literaturePage()));
+    const result = await runToolContract(searchLiteratureTool, { query });
+    expect(structured<{ notice?: string }>(result).notice).toBeUndefined();
+    expect(h.requests.map(({ params }) => params.get('q'))).toEqual([query]);
+  });
+
+  it.each(validQueries)('preserves legitimate selectors: %s', async (query) => {
     routeIndexedRecids(h, 451647);
     routeIndexedRecids(h, 1124337);
     h.route('/literature', jsonResponse(literaturePage()));
     const result = await runToolContract(searchLiteratureTool, { query });
     expect(result.isError).toBeFalsy();
-    expect(h.requests.at(-1)?.params.get('q')).toBe(query);
+    expect(h.requests.at(-1)?.params.get('q')).toBe(
+      query.startsWith('doi:') ? 'doi:"10.1016/j.physletb.2012.08.020"' : query,
+    );
   });
 
   it.each(unrewrittenArxivForms)(
-    'forwards %s unchanged, with no version notice on either surface',
+    'preserves the version in %s with no version notice on either surface',
     async (query) => {
       h.route('/literature', jsonResponse(literaturePage()));
       const result = await runToolContract(searchLiteratureTool, { query });
       expect(structured<{ notice?: string }>(result).notice ?? '').not.toContain('version');
       expect(fullText(result)).not.toContain('version suffix');
-      expect(h.requests[0]?.params.get('q')).toBe(query);
+      expect(h.requests[0]?.params.get('q')).toBe(
+        query.startsWith('doi:') ? 'doi:"10.48550/arXiv.1207.7214v2"' : query,
+      );
     },
   );
+});
+
+describe('literal compounds and exact DOIs', () => {
+  const doi = '10.1002/1521-3978(200203)50:2<185::AID-PROP185>3.0.CO;2-S';
+  it.each([
+    ['doi:10.1234/A"B\\C and J/psi', 'doi:"10.1234/A\\"B\\\\C" and "J/psi"'],
+    [
+      'doi:10.1234/foo and arxiv:1207.7214V2 or J/psi',
+      'doi:"10.1234/foo" and arxiv:1207.7214 or "J/psi"',
+    ],
+    ['J/psi or doi:10.1234/A"B and t “Higgs”', '"J/psi" or doi:"10.1234/A\\"B" and t "Higgs"'],
+    [`doi:10.1234/${'\\'.repeat(988)}`, `doi:"10.1234/${'\\\\'.repeat(988)}"`],
+    [`J/${'粒'.repeat(998)}`, `"J/${'粒'.repeat(998)}"`],
+    [
+      'J/psi and doi:10.1234/x or citedby:recid:451647 and eprint 1207.7214v2',
+      '"J/psi" and doi:"10.1234/x" or citedby:recid:451647 and eprint 1207.7214',
+    ],
+  ])(
+    'escapes literals once after enforcing the original size limit, case %#',
+    async (query, sent) => {
+      routeIndexedRecids(h, 451647);
+      h.route('/literature', jsonResponse(literaturePage()));
+      const result = await runToolContract(searchLiteratureTool, { query });
+      expect(h.requests.map(({ params }) => params.get('q'))).toEqual(
+        query.includes('citedby:recid:451647') ? ['recid:451647', sent] : [sent],
+      );
+      expect(structured<{ notice: string }>(result).notice).toContain(sent);
+      expect(fullText(result)).toContain(sent);
+    },
+  );
+
+  it('rejects empty fields after an embedded literal DOI quote before any request', async () => {
+    const result = await runToolContract(searchLiteratureTool, { query: 'doi:10.1234/A"B and a:' });
+    expect(h.requests).toHaveLength(0);
+    expect(errorEnvelope(result).data?.reason).toBe('invalid_query');
+  });
+
+  it.each(['a theorem', 'AC Stark shift'])('names a possible operator in %s', async (query) => {
+    h.route('/literature', jsonResponse(emptyBody()));
+    const result = await runToolContract(searchLiteratureTool, {
+      query: `cn atlas and (${query})`,
+    });
+    expect(structured<{ notice: string }>(result).notice).toContain(
+      `may read "${query.split(' ')[0]}" as a field operator`,
+    );
+    expect(fullText(result)).toContain(`"${query}"`);
+  });
+
+  it('does not suggest quoting when matched records are not citeable', async () => {
+    const summary = { ...zeroCitationSummaryBody(), hits: { total: { value: 12 } } };
+    h.route('/literature/facets', facetResponder({ summary }));
+    const result = await runToolContract(getCitationSummaryTool, { query: 'R parity violation' });
+    expect(structured<{ notice: string }>(result).notice).not.toContain('field operator');
+    expect(fullText(result)).not.toContain('field operator');
+  });
+
+  for (const tool of [searchLiteratureTool, exportCitationsTool, searchHepdataTool]) {
+    it(`${tool.name} skips the hint past the last page`, async () => {
+      h.route(
+        '/literature',
+        tool === searchLiteratureTool
+          ? jsonResponse(literaturePage([], { total: 1 }))
+          : pagedLiterature(['One:2020a']),
+      );
+      h.route('/data', jsonResponse(dataPage([], { total: 1 })));
+      const result = await runToolContract(tool, { query: 'R parity violation', page: 3, size: 1 });
+      expect(structured<{ notice: string }>(result).notice).toContain('past the last page');
+      expect(fullText(result)).not.toContain('field operator');
+    });
+  }
+
+  it('uses the quoted query for the optional breakdown too', async () => {
+    h.route('/literature', jsonResponse(literaturePage()));
+    h.route('/literature/facets', jsonResponse(literatureBreakdownBody({ total: 1 })));
+    const query = `doi:${doi} or J/psi`;
+    const sent = `doi:"${doi}" or "J/psi"`;
+    const result = await runToolContract(searchLiteratureTool, { query, include_breakdown: true });
+    expect(h.requests.map(({ params }) => params.get('q'))).toEqual([sent, sent]);
+    expect(structured(result)).toMatchObject({ breakdown: { totalPapers: 1 } });
+    expect(fullText(result)).toContain(sent);
+  });
+
+  it('checks the paper limit before escaping its DOI, keeping the carrier check', async () => {
+    const paper = `10.1234/${'\\'.repeat(248)}`;
+    h.route('/literature', jsonResponse(literaturePage()));
+    const result = await runToolContract(getPaperTool, { paper });
+    expect(h.requests.map(({ params }) => params.get('q'))).toEqual([
+      `doi:"10.1234/${'\\\\'.repeat(248)}"`,
+    ]);
+    const error = errorEnvelope(result);
+    expect(error.data?.reason).toBe('paper_not_found');
+    expect(fullText(result)).toContain(error.data?.recovery?.hint);
+  });
+
+  it('fetches paper 1379634 by its publisher DOI with the verified projection', async () => {
+    h.route('/literature', (request) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get('q') === `doi:"${doi}"`)
+        return jsonResponse(literaturePage([{ control_number: 1379634, dois: [{ value: doi }] }]));
+      if (params.get('q') === 'recid:1379634')
+        return jsonResponse(
+          literaturePage([
+            { ...dossierMetadata(1), control_number: 1379634, dois: [{ value: doi }] },
+          ]),
+        );
+      return jsonResponse(emptyBody());
+    });
+    h.route('/data', jsonResponse(dataPage([])));
+    const result = await runToolContract(getPaperTool, { paper: doi });
+    expect(h.requests[0]?.params.get('q')).toBe(`doi:"${doi}"`);
+    expect(structured(result)).toMatchObject({ recid: '1379634', resolvedAs: 'doi', dois: [doi] });
+    expect(fullText(result)).toContain('1379634');
+  });
+
+  for (const tool of [
+    searchLiteratureTool,
+    getCitationSummaryTool,
+    exportCitationsTool,
+    searchHepdataTool,
+  ]) {
+    it.each([
+      [
+        'J/psi production and ((Type-II seesaw or R-parity) and not J-PARC) or t:(J/psi or upsilon)',
+        '"J/psi" production and (("Type-II" seesaw or "R-parity") and not "J-PARC") or t:(J/psi or upsilon)',
+      ],
+      [
+        't:not (J/psi or (R-parity and Type-II)) and T-duality',
+        't:not (J/psi or (R-parity and Type-II)) and "T-duality"',
+      ],
+    ])(`${tool.name} quotes compounds outside nested field groups %#`, async (query, sent) => {
+      h.route(
+        '/literature',
+        tool === searchLiteratureTool
+          ? jsonResponse(literaturePage())
+          : pagedLiterature(['One:2020a']),
+      );
+      h.route('/data', jsonResponse(dataPage()));
+      h.route('/literature/facets', facetResponder());
+      const result = await runToolContract(tool, { query });
+      expect(h.requests.map(({ params }) => params.get('q'))).toEqual(
+        tool === getCitationSummaryTool ? [sent, sent] : [sent],
+      );
+      expect(structured<{ notice: string }>(result).notice).toContain(sent);
+      expect(fullText(result)).toContain(sent);
+    });
+
+    it(`${tool.name} preserves spaced operators and suggests quoting on zero matches`, async () => {
+      const query = 'R parity violation';
+      h.route(
+        '/literature',
+        tool === searchLiteratureTool ? jsonResponse(emptyBody()) : pagedLiterature([]),
+      );
+      h.route('/data', jsonResponse(dataPage([])));
+      h.route('/literature/facets', facetResponder({ summary: zeroCitationSummaryBody() }));
+      const result = await runToolContract(tool, { query });
+      expect(h.requests[0]?.params.get('q')).toBe(query);
+      for (const text of [structured<{ notice: string }>(result).notice, fullText(result)]) {
+        expect(text).toMatch(/may read "R" as a field operator/);
+        expect(text).toContain('"R parity violation"');
+      }
+    });
+  }
+
+  for (const tool of [searchLiteratureTool, getCitationSummaryTool, exportCitationsTool]) {
+    it.each([
+      [`doi:${doi} OR t-channel`, `doi:"${doi}" OR "t-channel"`],
+      [
+        'find DOI 10.1234/A(B(C)) or T-duality and eprint 1207.7214v2',
+        'find DOI "10.1234/A(B(C))" or "T-duality" and eprint 1207.7214',
+      ],
+      [
+        '(J/psi or (doi: 10.1023/A:1026654312961 and doi 10.1016/A.))',
+        '("J/psi" or (doi: "10.1023/A:1026654312961" and doi "10.1016/A."))',
+      ],
+    ])(`${tool.name} prepares %s on every selection request`, async (query, sent) => {
+      h.route(
+        '/literature',
+        tool === searchLiteratureTool
+          ? (request) =>
+              jsonResponse(
+                literaturePage(
+                  [
+                    new URL(request.url).searchParams.get('fields') === 'control_number'
+                      ? { control_number: 1124337 }
+                      : literatureMetadata(),
+                  ],
+                  { total: 2 },
+                ),
+              )
+          : pagedLiterature(['One:2020a', 'Two:2020b']),
+      );
+      h.route('/literature/facets', facetResponder());
+      const result = await runToolContract(tool, {
+        query,
+        document_types: ['published'],
+        ...(tool === getCitationSummaryTool ? {} : { page: 2, size: 1 }),
+      });
+      expect(h.requests.map(({ params }) => params.get('q'))).toEqual([sent, sent]);
+      expect(structured<{ notice: string }>(result).notice).toContain(sent);
+      expect(fullText(result)).toContain(sent);
+    });
+  }
 });
 
 describe('empty recognized clauses', () => {
@@ -147,12 +377,13 @@ describe('empty recognized clauses', () => {
     'top pair differential cross section 13 TeV',
     ...validQueries,
   ])('cern_inspire_search_hepdata forwards %s to the data collection unchanged', async (query) => {
+    h.route('/literature', jsonResponse(emptyBody()));
     h.route('/data', jsonResponse(dataPage()));
     const result = await runToolContract(searchHepdataTool, { query });
     expect(result.isError).toBeFalsy();
-    expect(h.requests).toHaveLength(1);
-    expect(h.requests[0]?.path).toBe('/api/data');
-    expect(h.requests[0]?.params.get('q')).toBe(query);
+    expect(h.requests).toHaveLength(query === 'literature.control_number:1797621' ? 2 : 1);
+    expect(h.requests.at(-1)?.path).toBe('/api/data');
+    expect(h.requests.at(-1)?.params.get('q')).toBe(query);
   });
 });
 
@@ -552,7 +783,8 @@ describe('reference fallback selection verification', () => {
       expect(output.papers ?? output.entries).toHaveLength(1);
       const selection = h.requests.filter((request) => request.params.has('doc_type'));
       expect(selection).toHaveLength(2);
-      expect(selection.every((request) => request.params.get('q') === query)).toBe(true);
+      const sent = query.startsWith('doi:') ? 'doi:"10.1016/j.physletb.2012.08.020"' : query;
+      expect(selection.every((request) => request.params.get('q') === sent)).toBe(true);
     });
 
     it(`${definition.name} keeps later unfiltered reference fallback within the verified count`, async () => {
@@ -602,7 +834,9 @@ describe('reference fallback selection verification', () => {
       expect(fullText(result)).not.toContain('Required fallback title');
       expect(fullText(result)).not.toContain('ATLAS:2012yve');
       expect(h.requests).toHaveLength(2);
-      expect(h.requests.every((request) => request.params.get('q') === query)).toBe(true);
+      expect(h.requests.map(({ params }) => params.get('q'))).toEqual(
+        Array(2).fill('(arxiv:1207.7214 or doi:"10.1016/j.physletb.2012.08.020")'),
+      );
       const count = h.requests.find((request) => request.params.get('fields') === 'control_number');
       expect(count).toBeDefined();
       expect(count?.params.has('page')).toBe(false);

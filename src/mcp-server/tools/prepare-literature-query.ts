@@ -5,10 +5,12 @@ import type { InspireCall, InspireService } from '@/services/inspire/inspire-ser
 import { literatureQueryClauses } from '@/services/inspire/literature-query-clauses.js';
 import { callerEcho, errorText } from '@/utils/render.js';
 import { arxivVersionNotice, unversionArxivIds } from './inputs.js';
+import { quoteQueryTerms } from './quote-query-terms.js';
 
 interface PreparedLiteratureQuery {
   notices: string[];
   query: string;
+  zeroHint: string | undefined;
 }
 
 const canonicalRecid = (digits: string) => digits.replace(/^0+(?=\d)/, '');
@@ -24,7 +26,12 @@ export async function prepareLiteratureQuery(
   const versionNotice = arxivVersionNotice(rewrites);
   const notices = versionNotice ? [versionNotice] : [];
   const clauses = literatureQueryClauses(query);
-  if (clauses.length === 0) return { query, notices };
+  const finish = async (selection: string) => {
+    const resolved = await inspire.resolveMergeSelectors(selection, '/literature', call);
+    const sent = quoteQueryTerms(resolved.query, 'literature');
+    return { ...sent, notices: [...notices, ...resolved.notices, ...sent.notices] };
+  };
+  if (clauses.length === 0) return finish(query);
 
   const bare = clauses.find((clause) => clause.kind === 'bare_number');
   if (bare) {
@@ -108,5 +115,5 @@ export async function prepareLiteratureQuery(
       `INSPIRE holds a literature record that it does not publish for recid ${[...unpublished].join(', ')}.`,
     );
   edits.push(query.slice(offset));
-  return { query: edits.join(''), notices };
+  return finish(edits.join(''));
 }

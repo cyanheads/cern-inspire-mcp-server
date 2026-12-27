@@ -16,11 +16,7 @@ import {
   pastLastPageNotice,
   RESULT_WINDOW,
 } from '@/mcp-server/tools/inputs.js';
-import {
-  findMissingExactEntries,
-  isRecid,
-  prepareNamedSearchQuery,
-} from '@/services/inspire/identifiers.js';
+import { findMissingExactEntries, isRecid } from '@/services/inspire/identifiers.js';
 import { getInspireService, MAX_PAGE_SIZE } from '@/services/inspire/inspire-service.js';
 import { callerEcho, inline } from '@/utils/render.js';
 
@@ -144,7 +140,7 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
       .min(1)
       .max(1000)
       .describe(
-        'Institution name words (University of Washington, Tokyo; accented Latin free text also searches its ASCII fold, while an ASCII query can still miss accented records); one or more exact recorded names as legacy_ICN:"NAME" (case-sensitive, e.g. legacy_ICN:"Tokyo U."), control_number:N clauses, or bare institution recids (digits only), joined with OR to resolve several in one call (up to 1,000 characters).',
+        'Institution name words (University of Washington, Tokyo; in plain names slashes and square brackets separate words, a prose colon is retried as a space on zero hits, and accented Latin free text also searches its ASCII fold, while an ASCII query can still miss accented records); one or more exact recorded names as legacy_ICN:"NAME" (case-sensitive, e.g. legacy_ICN:"Tokyo U."), control_number:N clauses, or bare institution recids (digits only), joined with OR to resolve several in one call (up to 1,000 characters).',
       ),
     page: blankAsUnset(z.number().int().min(1).default(1)).describe(
       'Page number, starting at 1. page × effective limit (after clamping) may not exceed 10,000.',
@@ -173,7 +169,10 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
       .describe(
         'The page number to request next, with the same limit, when one exists within the 10,000-result window.',
       ),
-    notice: z.string().optional().describe('Guidance on an empty or paged result.'),
+    notice: z
+      .string()
+      .optional()
+      .describe('Query rewrites, missing exact matches and guidance on empty or paged results.'),
   },
   enrichmentTrailer: {
     nextPage: { label: 'Next page' },
@@ -243,13 +242,13 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
 
     const normalized = normalizeQueryQuotes(input.query);
     const query = normalized.query;
-    const prepared = prepareNamedSearchQuery(query, 'legacy_ICN');
 
     const inspire = getInspireService();
     const result = await inspire.searchInstitutions(
       { query, page: input.page, size: input.limit },
       inspire.beginCall(ctx),
     );
+    const { prepared } = result;
     const shown = result.institutions.length;
     ctx.enrich({ shown });
     ctx.enrich.total(result.total);
@@ -258,6 +257,10 @@ export const searchInstitutionsTool = tool('cern_inspire_search_institutions', {
     const notices: string[] = [
       ...(reduction ? [reduction] : []),
       ...(normalized.changed ? [curlyQuoteNotice(prepared.q)] : []),
+      ...(result.mergeNotice ? [result.mergeNotice] : []),
+      ...(prepared.kind === 'separated'
+        ? [`Searched the name as "${callerEcho(prepared.q)}".`]
+        : []),
       ...(prepared.kind === 'folded'
         ? [
             `Also searched the ASCII form "${callerEcho(prepared.foldedQuery)}" alongside the original query.`,

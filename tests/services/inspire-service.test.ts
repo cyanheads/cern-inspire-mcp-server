@@ -115,10 +115,10 @@ const exportParams = (overrides: Partial<CitationExportParams> = {}): CitationEx
 const sortedNames = (index = 0) => [...(h.requests[index]?.names ?? [])].sort();
 
 const LITERATURE_FIELDS =
-  'control_number,titles.title,first_author.full_name,first_author.recid,author_count,collaborations.value,earliest_date,document_type,citation_count,citation_count_without_self_citations,arxiv_eprints,dois.value,dois.material,publication_info,abstracts.value,abstracts.source,withdrawn';
+  'control_number,titles.title,languages,inspire_categories.term,refereed,first_author.full_name,first_author.recid,author_count,collaborations.value,earliest_date,document_type,citation_count,citation_count_without_self_citations,arxiv_eprints,dois.value,dois.material,publication_info,abstracts.value,abstracts.source,withdrawn';
 
 const DOSSIER_FIELDS =
-  'control_number,titles,abstracts,authors.full_name,authors.affiliations.value,authors.affiliations.record,authors.record,authors.ids,authors.inspire_roles,supervisors.full_name,supervisors.affiliations.value,supervisors.affiliations.record,supervisors.record,supervisors.ids,supervisors.inspire_roles,documents.url,documents.filename,documents.description,documents.material,documents.fulltext,documents.hidden,author_count,collaborations,accelerator_experiments,arxiv_eprints,dois,publication_info,thesis_info,report_numbers,keywords,inspire_categories,document_type,refereed,core,citeable,number_of_pages,earliest_date,preprint_date,imprints,citation_count,citation_count_without_self_citations,texkeys,urls,license,withdrawn,public_notes.value,public_notes.source,public_notes.hidden,related_records.record,related_records.relation';
+  'control_number,titles,languages,title_translations.title,title_translations.language,abstracts,authors.full_name,authors.affiliations.value,authors.affiliations.record,authors.raw_affiliations.value,authors.record,authors.ids,authors.inspire_roles,supervisors.full_name,supervisors.affiliations.value,supervisors.affiliations.record,supervisors.raw_affiliations.value,supervisors.record,supervisors.ids,supervisors.inspire_roles,documents.url,documents.filename,documents.description,documents.material,documents.fulltext,documents.hidden,author_count,collaborations,accelerator_experiments,arxiv_eprints,dois,publication_info,thesis_info,report_numbers,keywords,inspire_categories,document_type,refereed,core,citeable,number_of_pages,earliest_date,preprint_date,imprints,citation_count,citation_count_without_self_citations,texkeys,urls,license,withdrawn,public_notes.value,public_notes.source,public_notes.hidden,related_records.record,related_records.relation';
 
 /** The resolve step asks for the recid and the identifiers it checks the hit against. */
 const RESOLVE_FIELDS = 'control_number,dois.value,arxiv_eprints.value,texkeys';
@@ -252,6 +252,7 @@ describe('searchLiterature result', () => {
         collaborations: ['ATLAS'],
         date: '2012-09-17',
         documentTypes: ['article'],
+        subjects: [],
         citationCount: 12345,
         citationCountWithoutSelf: 11800,
         arxivId: HIGGS.arxiv,
@@ -302,6 +303,7 @@ describe('searchLiterature result', () => {
       collaborations: [],
       date: '1961',
       documentTypes: ['article'],
+      subjects: [],
       citationCount: 0,
       arxivCategories: [],
       publication: 'Nucl.Phys. 22 (1961) 579-588',
@@ -350,6 +352,73 @@ describe('searchLiterature result', () => {
 });
 
 describe('getLiteratureBreakdown', () => {
+  it('keeps overlapping facet counts in upstream order even when the shortfalls differ', async () => {
+    h.route(
+      '/literature/facets',
+      jsonResponse({
+        hits: { total: { value: 1000 } },
+        aggregations: {
+          collaboration: {
+            doc_count_error_upper_bound: 53,
+            buckets: [
+              { key: 'European Muon', doc_count: 77 },
+              { key: 'Crystal Barrel', doc_count: 73 },
+            ],
+          },
+          arxiv_categories: {
+            doc_count_error_upper_bound: 24,
+            buckets: [{ key: 'hep-th', doc_count: 80 }],
+          },
+        },
+      }),
+    );
+    const result = await h.service.getLiteratureBreakdown('affid:902725', {}, h.call());
+    expect(result.collaborations).toEqual([
+      { value: 'European Muon', papers: 77 },
+      { value: 'Crystal Barrel', papers: 73 },
+    ]);
+    expect(result.arxivCategories).toEqual([{ value: 'hep-th', papers: 80 }]);
+    expect(result).not.toHaveProperty('authors');
+    expect(result.collaborationsMaxUndercount).toBe(53);
+    expect(result.arxivCategoriesMaxUndercount).toBe(24);
+  });
+
+  it.each([undefined, 0, -1, 1.5, '4', Number.MAX_SAFE_INTEGER + 1])(
+    'omits unavailable or invalid error bounds (%s) and takes the first 20 usable authors',
+    async (bound) => {
+      const facet = { doc_count_error_upper_bound: bound };
+      h.route(
+        '/literature/facets',
+        jsonResponse({
+          hits: { total: { value: 100 } },
+          aggregations: {
+            collaboration: facet,
+            arxiv_categories: facet,
+            author: {
+              ...facet,
+              buckets: [
+                { key: '1_ ', doc_count: 5 },
+                { key: '1234567890_Name', doc_count: 5 },
+                { key: '1', doc_count: 5 },
+                { key: '2_Name', doc_count: -1 },
+                { key: '3_Name', doc_count: 1.2 },
+                { key: '4_Name', doc_count: '5' },
+                ...Array.from({ length: 21 }, (_, n) => ({ key: `${n + 10}_Roe_J`, doc_count: 5 })),
+              ],
+            },
+          },
+        }),
+      );
+      const result = await h.service.getLiteratureBreakdown('t x', {}, h.call());
+      expect(result).not.toHaveProperty('authorsMaxUndercount');
+      expect(result).not.toHaveProperty('collaborationsMaxUndercount');
+      expect(result).not.toHaveProperty('arxivCategoriesMaxUndercount');
+      expect(result.authors).toHaveLength(20);
+      expect(result.authors?.[0]).toEqual({ recid: '10', name: 'Roe_J', papers: 5 });
+      expect(result.authors?.at(-1)?.recid).toBe('29');
+    },
+  );
+
   it('sends GET /literature/facets with only q and facetParams, never facet_name, sort, page, size, or fields', async () => {
     h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.affid903138_2026));
 
@@ -376,6 +445,8 @@ describe('getLiteratureBreakdown', () => {
     expect(breakdown.subjects[0]).toEqual({ value: 'Theory-HEP', papers: 108 });
     expect(breakdown.years).toEqual([{ year: 2026, papers: 161 }]);
     expect(breakdown).not.toHaveProperty('author');
+    expect(breakdown).not.toHaveProperty('authors');
+    expect(breakdown.authorsMaxUndercount).toBe(8);
     expect(breakdown).not.toHaveProperty('author_count');
     expect(breakdown).not.toHaveProperty('rpp');
   });
@@ -412,6 +483,7 @@ describe('getLiteratureBreakdown', () => {
 
     expect(breakdown).toEqual({
       totalPapers: 42,
+      authors: [{ recid: '1', name: 'Someone', papers: 5 }],
       documentTypes: [
         { value: 'article', papers: 40 },
         { value: 'published', papers: 12 },
@@ -659,10 +731,10 @@ describe('resolvePaper', () => {
   });
 
   it.each([
-    [HIGGS.doi, `doi:${HIGGS.doi}`],
-    [`doi:${HIGGS.doi}`, `doi:${HIGGS.doi}`],
-    [`https://doi.org/${HIGGS.doi}`, `doi:${HIGGS.doi}`],
-    [`http://dx.doi.org/${HIGGS.doi}`, `doi:${HIGGS.doi}`],
+    [HIGGS.doi, `doi:"${HIGGS.doi}"`],
+    [`doi:${HIGGS.doi}`, `doi:"${HIGGS.doi}"`],
+    [`https://doi.org/${HIGGS.doi}`, `doi:"${HIGGS.doi}"`],
+    [`http://dx.doi.org/${HIGGS.doi}`, `doi:"${HIGGS.doi}"`],
   ])('looks %j up as q=%s, case preserved', async (input, query) => {
     h.route('/literature', jsonResponse(literaturePage([literatureMetadata()])));
 
@@ -709,7 +781,7 @@ describe('resolvePaper', () => {
         resolvedAs: 'arxiv',
       });
       expect(h.requests.map((r) => r.params.get('q'))).toEqual([
-        `doi:${input.replace(/^https:\/\/doi\.org\//i, '')}`,
+        `doi:"${input.replace(/^https:\/\/doi\.org\//i, '')}"`,
         'arxiv:1207.7214',
       ]);
     },
@@ -733,7 +805,7 @@ describe('resolvePaper', () => {
       recid: '2687702',
       resolvedAs: 'doi',
     });
-    expect(h.requests.map((r) => r.params.get('q'))).toEqual(['doi:10.48550/arxiv.2202.14015']);
+    expect(h.requests.map((r) => r.params.get('q'))).toEqual(['doi:"10.48550/arxiv.2202.14015"']);
   });
 
   it('returns undefined in 2 requests for a fabricated 10.48550/arXiv DOI and in 1 request for a normal DOI', async () => {
@@ -743,7 +815,7 @@ describe('resolvePaper', () => {
       h.service.resolvePaper('10.48550/arXiv.9999.99999', h.call()),
     ).resolves.toBeUndefined();
     expect(h.requests.map((r) => r.params.get('q'))).toEqual([
-      'doi:10.48550/arXiv.9999.99999',
+      'doi:"10.48550/arXiv.9999.99999"',
       'arxiv:9999.99999',
     ]);
 
@@ -770,7 +842,7 @@ describe('resolvePaper', () => {
       );
       expect(resolvePaperOutcome.ok).toBe(false);
       expect(h.requests.some((r) => r.params.get('q')?.startsWith('arxiv:'))).toBe(false);
-      expect(h.requests.every((r) => r.params.get('q') === 'doi:10.48550/arXiv.1207.7214')).toBe(
+      expect(h.requests.every((r) => r.params.get('q') === 'doi:"10.48550/arXiv.1207.7214"')).toBe(
         true,
       );
 
@@ -783,7 +855,7 @@ describe('resolvePaper', () => {
       );
       expect(resolveQueryOutcome.ok).toBe(false);
       expect(h.requests.some((r) => r.params.get('q')?.startsWith('arxiv:'))).toBe(false);
-      expect(h.requests.every((r) => r.params.get('q') === 'doi:10.48550/arXiv.1207.7214')).toBe(
+      expect(h.requests.every((r) => r.params.get('q') === 'doi:"10.48550/arXiv.1207.7214"')).toBe(
         true,
       );
     },
@@ -806,7 +878,7 @@ describe('resolvePaper', () => {
       });
       const ctx = createMockContext({ signal: controller.signal });
       await expect(runLookup(h.service.beginCall(ctx))).rejects.toThrow();
-      expect(h.requests.map((r) => r.params.get('q'))).toEqual(['doi:10.48550/arXiv.1207.7214']);
+      expect(h.requests.map((r) => r.params.get('q'))).toEqual(['doi:"10.48550/arXiv.1207.7214"']);
     }
   });
 
@@ -904,9 +976,9 @@ describe('resolvePaper', () => {
   });
 
   it.each([
-    ['upper case', '10.1016/J.PHYSLETB.2012.08.020', `doi:10.1016/J.PHYSLETB.2012.08.020`],
-    ['a closing parenthesis from prose', `${HIGGS.doi})`, `doi:${HIGGS.doi})`],
-    ['a full stop from prose', `doi:${HIGGS.doi}.`, `doi:${HIGGS.doi}.`],
+    ['upper case', '10.1016/J.PHYSLETB.2012.08.020', `doi:"10.1016/J.PHYSLETB.2012.08.020"`],
+    ['a closing parenthesis from prose', `${HIGGS.doi})`, `doi:"${HIGGS.doi})"`],
+    ['a full stop from prose', `doi:${HIGGS.doi}.`, `doi:"${HIGGS.doi}."`],
   ])('matches a DOI written in %s to the record that carries it', async (_label, input, q) => {
     h.route('/literature', jsonResponse(literaturePage([literatureMetadata()])));
 
@@ -1029,6 +1101,50 @@ describe('getPaper', () => {
     h.route('/literature', jsonResponse(literaturePage([metadata])));
   const routeData = (body: unknown = dataPage()) => h.route('/data', jsonResponse(body));
 
+  it('uses printed affiliations only for contributors missing recorded names, stripping contacts before paging', async () => {
+    const raw = [{ value: 'Example Institute, j.roe+1@example.invalid' }, { value: 'Second Lab' }];
+    routeRecord(
+      dossierMetadata(4, {
+        authors: [
+          { full_name: 'A', affiliations: [{ value: 'University' }], raw_affiliations: raw },
+          {
+            full_name: 'B',
+            affiliations: [
+              { value: 'Lab', record: { $ref: 'https://inspirehep.net/api/institutions/12' } },
+            ],
+            raw_affiliations: raw,
+          },
+          {
+            full_name: 'C',
+            raw_affiliations: [{ value: '<name@example.invalid>' }, {}, { value: ' ' }],
+          },
+          { full_name: 'D', affiliations: [{ value: ' ' }], raw_affiliations: raw },
+        ],
+        supervisors: [{ full_name: 'E', raw_affiliations: raw }],
+        languages: [' ', 'en', 'fr', 'de'],
+        title_translations: [
+          { title: '  ' },
+          { title: 'Einstein', language: 'de' },
+          { title: 'Title', language: ' ' },
+        ],
+      }),
+    );
+    routeData();
+    const { paper } = expectFound(await h.service.getPaper(HIGGS.recid, 4, h.call()));
+    expect(paper.authors).toEqual([
+      { name: 'A', affiliations: [{ name: 'University' }] },
+      { name: 'B', affiliations: [{ name: 'Lab', recid: '12' }] },
+      { name: 'C', affiliations: [] },
+      { name: 'D', affiliations: [], rawAffiliations: ['Example Institute', 'Second Lab'] },
+    ]);
+    expect(paper.supervisors?.[0]?.rawAffiliations).toEqual(['Example Institute', 'Second Lab']);
+    expect(paper.languages).toEqual(['en', 'fr', 'de']);
+    expect(paper.titleTranslations).toEqual([
+      { title: 'Einstein', language: 'de' },
+      { title: 'Title' },
+    ]);
+  });
+
   it('slices after normalization and keeps identifiers and affiliations across pages', async () => {
     const metadata = dossierMetadata(3, { author_count: 99 });
     metadata.authors?.splice(1, 0, {});
@@ -1084,6 +1200,7 @@ describe('getPaper', () => {
       '.full_name',
       '.affiliations.value',
       '.affiliations.record',
+      '.raw_affiliations.value',
       '.record',
       '.ids',
       '.inspire_roles',
@@ -2084,11 +2201,15 @@ describe('exportCitations past page 1', () => {
       },
     });
 
-    await expect(
+    const outcome = await settleWithFakeTimers(() =>
       h.service.exportCitations(exportParams({ page: 2, size: 50 }), h.call()),
-    ).rejects.toMatchObject({
-      code: JsonRpcErrorCode.ServiceUnavailable,
-      data: { reason: 'export_too_slow', retryable: false, size: 50 },
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      error: {
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'export_too_slow', retryable: false, size: 50, retryAttempts: 3 },
+      },
     });
     expect(totalSignal?.aborted).toBe(true);
   });
@@ -2145,7 +2266,7 @@ describe('searchAuthors', () => {
     await search('Jane.Doe.1', 3, 25);
 
     expect(h.requests[0]?.params.get('fields')).toBe(
-      'control_number,name,ids,positions,arxiv_categories,advisors,urls,awards,status,stub,deleted',
+      'control_number,name,ids,positions,project_membership.name,project_membership.record,project_membership.current,project_membership.hidden,project_membership.start_date,project_membership.end_date,arxiv_categories,advisors,urls,awards,status,stub,deleted',
     );
     expect(sortedNames()).toEqual(['fields', 'page', 'q', 'size']);
     expect(h.requests[0]?.params.get('page')).toBe('3');
@@ -2199,6 +2320,7 @@ describe('searchAuthors', () => {
       otherIds: [{ schema: 'WIKIPEDIA', value: 'Jane_Doe' }],
       status: 'active',
       currentPositions: [{ institution: 'Example Institute', rank: 'STAFF', startDate: '2015' }],
+      experiments: [],
       pastPositions: [
         { institution: 'Sample University', rank: 'PHD', startDate: '2008', endDate: '2014' },
       ],
@@ -3056,9 +3178,36 @@ describe('getCitationSummary series gate', () => {
   });
 });
 
+describe('experiment references', () => {
+  it('keeps named memberships without a valid link and drops invalid related records', async () => {
+    const invalid = [
+      'https://inspirehep.net/api/literature/123',
+      'https://example.org/experiments/123',
+      'https://inspirehep.net/experiments/123abc',
+      'https://inspirehep.net/api/experiments/12345678901',
+      'https://inspirehep.net/experiments/123?redirect=456',
+    ].map(($ref) => ({ record: { $ref }, name: 'CLAS' }));
+    h.route(
+      '/authors',
+      jsonResponse(authorPage([{ control_number: 1, project_membership: invalid }])),
+    );
+    h.route(
+      '/experiments',
+      jsonResponse(experimentPage([{ control_number: 2, related_records: [...invalid, {}] }])),
+    );
+    const { authors } = await h.service.searchAuthors({ query: '1', page: 1, size: 1 }, h.call());
+    const { experiments } = await h.service.searchExperiments(
+      { query: '2', page: 1, size: 1 },
+      h.call(),
+    );
+    expect(authors[0]?.experiments).toEqual(invalid.map(() => ({ name: 'CLAS' })));
+    expect(experiments[0]?.relatedRecords).toEqual([]);
+  });
+});
+
 describe('searchExperiments', () => {
   const EXPERIMENT_FIELDS =
-    'control_number,legacy_name,experiment,long_name,accelerator,institutions,collaboration,inspire_classification,project_type,date_proposed,date_approved,date_started,date_completed,number_of_papers,description,urls,name_variants,core';
+    'control_number,legacy_name,experiment,long_name,accelerator,institutions,collaboration,inspire_classification,project_type,date_proposed,date_approved,date_started,date_completed,number_of_papers,description,urls,name_variants,core,related_records.record,related_records.relation';
 
   const search = (query: string, page = 1, size = 5) =>
     h.service.searchExperiments({ query, page, size }, h.call());
@@ -3105,6 +3254,9 @@ describe('searchExperiments', () => {
   });
 
   it('folds accented Latin free text and normalizes multi-entry exact legacy_name/recid lists', async () => {
+    h.route('/experiments', jsonResponse(emptyBody()), {
+      when: (p) => p.get('fields') === 'control_number,deleted_records',
+    });
     h.route('/experiments', jsonResponse(experimentPage()));
 
     await search('Fréjus');
@@ -3112,6 +3264,9 @@ describe('searchExperiments', () => {
 
     expect(h.requests[0]?.params.get('q')).toBe('(Fréjus) OR (Frejus)');
     expect(h.requests[1]?.params.get('q')).toBe(
+      'deleted_records.$ref:"https://inspirehep.net/api/experiments/1346343"',
+    );
+    expect(h.requests[2]?.params.get('q')).toBe(
       'legacy_name:"CERN-LHC-ATLAS" OR control_number:1346343',
     );
   });
@@ -3138,6 +3293,7 @@ describe('searchExperiments', () => {
       description: 'A general-purpose detector at the LHC.',
       urls: [],
       nameVariants: [],
+      relatedRecords: [],
       literatureQuery: 'accelerator_experiments.legacy_name:"CERN-LHC-ATLAS"',
     });
     expect(page.experiments[0]).not.toHaveProperty('dateCompleted');
@@ -3190,6 +3346,7 @@ describe('searchExperiments', () => {
       projectTypes: [],
       urls: [],
       nameVariants: [],
+      relatedRecords: [],
       literatureQuery: 'accelerator_experiments.legacy_name:"FNAL-E-0001"',
     });
   });
@@ -3200,6 +3357,7 @@ describe('searchExperiments', () => {
     await expect(search('nothing')).resolves.toEqual({
       total: 0,
       hasMore: false,
+      prepared: { kind: 'passthrough', q: 'nothing' },
       experiments: [],
     });
   });
@@ -3249,6 +3407,7 @@ describe('searchInstitutions', () => {
     ['7', 'q=control_number%3A7'],
   ])('sends the digits-only query %s as a control_number clause (%s)', async (query, encoded) => {
     h.route('/institutions', jsonResponse(emptyBody()));
+    h.route(`/institutions/${query}`, new Response(null, { status: 404 }));
 
     await search(query);
 
@@ -3290,6 +3449,9 @@ describe('searchInstitutions', () => {
 
     expect(h.requests[0]?.params.get('q')).toBe('(São Paulo) OR (Sao Paulo)');
     expect(h.requests[1]?.params.get('q')).toBe(
+      'deleted_records.$ref:"https://inspirehep.net/api/institutions/903186"',
+    );
+    expect(h.requests[2]?.params.get('q')).toBe(
       'legacy_ICN:"Tokyo U." OR legacy_ICN:"CERN" OR control_number:903186',
     );
   });
@@ -3502,6 +3664,7 @@ describe('searchInstitutions', () => {
     await expect(search('legacy_ICN:"tokyo u."')).resolves.toEqual({
       total: 0,
       hasMore: false,
+      prepared: { kind: 'passthrough', q: 'legacy_ICN:"tokyo u."' },
       institutions: [],
     });
   });

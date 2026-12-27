@@ -275,11 +275,12 @@ describe('request mapping', () => {
   });
 
   it("sends the query as written: INSPIRE syntax is the caller's own", async () => {
+    h.route('/literature', jsonResponse(emptyBody()));
     routePage();
 
     await run({ query: 'keywords.value:"Inclusive" and literature.control_number:1680459' });
 
-    expect(params()?.get('q')).toBe(
+    expect(h.requests[1]?.params.get('q')).toBe(
       'keywords.value:"Inclusive" and literature.control_number:1680459',
     );
   });
@@ -625,6 +626,22 @@ describe('zero-hit notice', () => {
     expect(fullText(result)).not.toContain('&gt;');
   });
 
+  it('composes the compound rewrite with curly quotes and clamping while leaving paper selectors alone', async () => {
+    routePage(emptyBody());
+    const result = await run({
+      query: 't “data” and J/psi or doi:10.1234/abc or arxiv:1207.7214v2',
+      size: 1001,
+    });
+    const sent = 't "data" and "J/psi" or doi:10.1234/abc or arxiv:1207.7214v2';
+    expect(h.requests.map(({ params }) => params.get('q'))).toEqual([sent]);
+    for (const text of [structured<Output>(result).notice, fullText(result)]) {
+      expect(text).toContain(sent);
+      expect(text).toContain('size 1001 reduced to 1000');
+      expect(text).toContain('Curly double quotes');
+      expect(text).toContain('No HEPData record matched');
+    }
+  });
+
   it('reports a page past the end alone: the query did match', async () => {
     routePage(dataPage([], { total: 25 }));
 
@@ -840,6 +857,7 @@ describe('HEPData fields derived from INSPIRE', () => {
 
   it('links each of 1797621’s two records to its own record page, not to the shared ins page', async () => {
     h = startHarness();
+    h.route('/literature', jsonResponse(emptyBody()));
     routePage(
       dataPage(
         TWO_RECORD_PAPERS['1797621'].map((r) => ({

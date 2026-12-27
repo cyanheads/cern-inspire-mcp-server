@@ -43,10 +43,15 @@ describe('literature query preparation', () => {
     'refersto:https://example.org/foo:2020ab',
   ])('leaves native selectors and field values intact: %s', async (query) => {
     const h = startHarness();
+    h.route('/authors', jsonResponse(emptyBody()));
     h.route('/literature', jsonResponse(literaturePage()));
     const result = await runToolContract(searchLiteratureTool, { query });
     expect(result.isError).toBeFalsy();
-    expect(h.requests.map(({ params }) => params.get('q'))).toEqual([query]);
+    expect(h.requests.map(({ params }) => params.get('q'))).toEqual(
+      query.startsWith('authors.recid:')
+        ? ['deleted_records.$ref:"https://inspirehep.net/api/authors/1124337"', query]
+        : [query],
+    );
   });
 
   for (const tool of tools) {
@@ -64,7 +69,7 @@ describe('literature query preparation', () => {
                 { control_number: 1124337, arxiv_eprints: [{ value: '1207.7214' }] },
               ]),
             );
-          case 'doi:10.1023/A:1026654312961':
+          case 'doi:"10.1023/A:1026654312961"':
             return jsonResponse(
               literaturePage([
                 { control_number: 451647, dois: [{ value: '10.1023/A:1026654312961' }] },
@@ -84,7 +89,7 @@ describe('literature query preparation', () => {
         target?: { query: string };
       }>(result);
       expect(h.requests.map(({ params }) => params.get('q')).sort()).toEqual(
-        ['arxiv:1207.7214', 'doi:10.1023/A:1026654312961', sent, sent].sort(),
+        ['arxiv:1207.7214', 'doi:"10.1023/A:1026654312961"', sent, sent].sort(),
       );
       for (const expected of [
         'refersto:arxiv:1207.7214V2',
@@ -252,7 +257,7 @@ describe('literature query preparation', () => {
       });
       expect(errorEnvelope(result).data?.reason).toBe('invalid_query');
       expect(h.requests.map(({ params }) => params.get('q'))).toEqual([
-        'doi:10.1016/j.physletb\u20132012',
+        'doi:"10.1016/j.physletb\u20132012"',
       ]);
     });
 
@@ -265,7 +270,7 @@ describe('literature query preparation', () => {
         const h = startHarness();
         h.route('/literature', (request) => {
           const params = new URL(request.url).searchParams;
-          if (params.get('q') === 'doi:10.48550/arXiv.1207.7214') {
+          if (params.get('q') === 'doi:"10.48550/arXiv.1207.7214"') {
             return jsonResponse(
               literaturePage([
                 { control_number: 1124337, dois: [{ value: '10.1016/j.physletb.2012.08.020' }] },
@@ -287,7 +292,7 @@ describe('literature query preparation', () => {
         const result = await runToolContract(tool, { query });
         expect(result.isError).toBeFalsy();
         expect(
-          h.requests.some(({ params }) => params.get('q') === 'doi:10.48550/arXiv.1207.7214'),
+          h.requests.some(({ params }) => params.get('q') === 'doi:"10.48550/arXiv.1207.7214"'),
         ).toBe(true);
         expect(h.requests.some(({ params }) => params.get('q') === 'arxiv:1207.7214')).toBe(true);
         expect(h.requests.some(({ params }) => params.get('q') === sent)).toBe(true);
@@ -303,7 +308,7 @@ describe('literature query preparation', () => {
       });
       expect(errorEnvelope(result).data?.reason).toBe('invalid_query');
       expect(h.requests.map(({ params }) => params.get('q'))).toEqual([
-        'doi:10.48550/arXiv.9999.99999',
+        'doi:"10.48550/arXiv.9999.99999"',
         'arxiv:9999.99999',
       ]);
     });
@@ -325,7 +330,7 @@ describe('literature query preparation', () => {
       });
       expect(errorEnvelope(result).data?.reason).toBe('invalid_query');
       expect(h.requests.map(({ params }) => params.get('q'))).toEqual([
-        'doi:10.48550/arXiv.1207.7214',
+        'doi:"10.48550/arXiv.1207.7214"',
       ]);
     });
 
@@ -681,6 +686,26 @@ describe('literature query preparation', () => {
     expect(h.requests.map(({ params }) => params.get('q'))).toEqual(['arxiv:1234.5678']);
   });
 
+  it('looks up a quoted or bare relation DOI once even with literal escapes and additional selectors', async () => {
+    const h = startHarness();
+    const doi = '10.1234/A"B\\C';
+    const lookup = 'doi:"10.1234/A\\"B\\\\C"';
+    h.route('/literature', (request) => {
+      const q = new URL(request.url).searchParams.get('q');
+      return jsonResponse(
+        q === lookup
+          ? literaturePage([{ control_number: 1379634, dois: [{ value: doi }] }])
+          : emptyBody(),
+      );
+    });
+    const query = `refersto:${lookup} or J/psi or citedby:doi:${doi} or doi:${doi}`;
+    const sent = `refersto:recid:1379634 or "J/psi" or citedby:recid:1379634 or ${lookup}`;
+    const result = await runToolContract(searchLiteratureTool, { query });
+    expect(h.requests.map(({ params }) => params.get('q'))).toEqual([lookup, sent]);
+    expect(structured<{ notice: string }>(result).notice).toContain(sent);
+    expect(fullText(result)).toContain(sent);
+  });
+
   it('preserves balanced DOI parentheses and leaves separate query groups in place', async () => {
     const h = startHarness();
     h.route('/literature', (request) => {
@@ -894,6 +919,8 @@ describe('literature query preparation', () => {
     'nestedOpeners',
     'overlappingPrefixes',
     'unclosedOpener',
+    'escapedDoi',
+    'escapedDoiMissingClose',
     'longLineBreak',
     'crlfRuns',
   ] as const)(
@@ -908,10 +935,14 @@ describe('literature query preparation', () => {
           nestedOpeners: 'refersto:(',
           overlappingPrefixes: 'refersto:texkey:texkey:',
           unclosedOpener: 'refersto:"de ',
+          escapedDoi: '\\"\\\\',
+          escapedDoiMissingClose: '\\"',
           longLineBreak: '§1 x',
           crlfRuns: '  \r\n',
         }[shape];
         const text = unit.repeat(Math.ceil(size / unit.length));
+        if (shape === 'escapedDoi') return `refersto:doi:"10.1234/${text}"`;
+        if (shape === 'escapedDoiMissingClose') return `refersto:doi:"10.1234/${text}`;
         if (shape === 'longLineBreak') return `${text}\ny`;
         return text;
       };

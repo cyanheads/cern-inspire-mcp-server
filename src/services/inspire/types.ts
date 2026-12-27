@@ -5,7 +5,7 @@
  * @module services/inspire/types
  */
 
-import type { AuthorMatch, PaperIdKind } from './identifiers.js';
+import type { AuthorMatch, PaperIdKind, PreparedEntityQuery } from './identifiers.js';
 import type { CitationBucketRange, DocumentType, Subject } from './vocabulary.js';
 
 // ─── Raw upstream shapes ────────────────────────────────────────────────────
@@ -67,6 +67,7 @@ export interface RawLiteratureAuthor {
   full_name?: string;
   ids?: RawId[];
   inspire_roles?: string[];
+  raw_affiliations?: RawValue[];
   record?: RawRef;
 }
 
@@ -120,6 +121,7 @@ export interface RawLiteratureMetadata {
   imprints?: { date?: string }[];
   inspire_categories?: { term?: string }[];
   keywords?: RawValue[];
+  languages?: string[];
   license?: { imposing?: string; license?: string; material?: string; url?: string }[];
   number_of_pages?: number;
   preprint_date?: string;
@@ -133,6 +135,7 @@ export interface RawLiteratureMetadata {
   supervisors?: RawLiteratureAuthor[];
   texkeys?: string[];
   thesis_info?: RawThesisInfo;
+  title_translations?: { title?: string; language?: string }[];
   titles?: { title?: string }[];
   urls?: RawUrl[];
   withdrawn?: boolean;
@@ -145,12 +148,25 @@ export interface RawAuthorMetadata {
   control_number?: number;
   deleted?: boolean;
   ids?: RawId[];
-  name?: { preferred_name?: string; value?: string };
+  name?: {
+    name_variants?: string[];
+    native_names?: string[];
+    preferred_name?: string;
+    value?: string;
+  };
   positions?: {
     current?: boolean;
     end_date?: string;
     institution?: string;
     rank?: string;
+    record?: RawRef;
+    start_date?: string;
+  }[];
+  project_membership?: {
+    current?: boolean;
+    end_date?: string;
+    hidden?: boolean;
+    name?: string;
     record?: RawRef;
     start_date?: string;
   }[];
@@ -177,6 +193,7 @@ export interface RawExperimentMetadata {
   name_variants?: string[];
   number_of_papers?: number;
   project_type?: string[];
+  related_records?: { record?: RawRef; relation?: string }[];
   urls?: RawUrl[];
 }
 
@@ -290,15 +307,8 @@ export interface AuthorSearchParams {
   size: number;
 }
 
-export interface ExperimentSearchParams {
-  /** 1-based. */
-  page: number;
-  query: string;
-  /** Records per page. */
-  size: number;
-}
-
-export interface InstitutionSearchParams {
+/** One page of named institutions or experiments, after quote normalization. */
+export interface NamedSearchParams {
   /** 1-based. */
   page: number;
   /** Free text or INSPIRE syntax; digits alone are a recid. */
@@ -322,8 +332,11 @@ export interface LiteratureHit {
   documentTypes: string[];
   doi?: string;
   firstAuthor?: { name: string; recid?: string };
+  languages?: string[];
   publication?: string;
   recid: string;
+  refereed?: boolean;
+  subjects: string[];
   title: string;
   withdrawn?: true;
 }
@@ -344,6 +357,7 @@ export interface PaperAuthor {
   bai?: string;
   name: string;
   orcid?: string;
+  rawAffiliations?: string[];
   recid?: string;
   roles?: string[];
 }
@@ -442,6 +456,7 @@ export interface PaperDossier {
   hepdata: HepdataAvailability;
   inspireUrl: string;
   keywords: string[];
+  languages?: string[];
   licenses: { imposing?: string; material?: string; url: string }[];
   /** Count of normalized references linked to an INSPIRE literature recid; present only when `max_references > 0`. */
   linkedReferenceCount?: number;
@@ -474,6 +489,7 @@ export interface PaperDossier {
   texkeys: string[];
   thesis?: PaperThesis;
   title: string;
+  titleTranslations?: { title: string; language?: string }[];
   urls: { description?: string; url: string }[];
   withdrawn?: true;
 }
@@ -518,9 +534,19 @@ export interface AuthorProfile {
   awards: { name: string; year?: number }[];
   bai?: string;
   currentPositions: AuthorPosition[];
+  experiments: {
+    current?: boolean;
+    endDate?: string;
+    name: string;
+    recid?: string;
+    startDate?: string;
+  }[];
   inspireId?: string;
   literatureQuery: string;
   name: string;
+  /** Used only by the page-local surname check. */
+  nameVariants?: string[];
+  nativeNames?: string[];
   orcid?: string;
   otherIds: { schema: string; value: string }[];
   pastPositions: AuthorPosition[];
@@ -538,10 +564,12 @@ export interface AuthorSearchPage {
   /** INSPIRE's `links.next`, which counts the raw page, deleted profiles included. */
   hasMore: boolean;
   matchedAs: AuthorMatch;
+  mergeNotice?: string;
   total: number;
 }
 
 export interface ResolvedAuthor {
+  mergeNotice?: string;
   name: string;
   recid: string;
 }
@@ -613,6 +641,7 @@ export interface ExperimentRecord {
   ongoing?: boolean;
   projectTypes: string[];
   recid: string;
+  relatedRecords: { recid: string; relation?: string }[];
   shortName?: string;
   urls: { description?: string; url: string }[];
 }
@@ -621,6 +650,8 @@ export interface ExperimentSearchPage {
   experiments: ExperimentRecord[];
   /** INSPIRE's `links.next`: a further page exists. */
   hasMore: boolean;
+  mergeNotice?: string;
+  prepared: PreparedEntityQuery;
   total: number;
 }
 
@@ -647,6 +678,8 @@ export interface InstitutionSearchPage {
   /** INSPIRE's `links.next`: a further page exists. */
   hasMore: boolean;
   institutions: InstitutionRecord[];
+  mergeNotice?: string;
+  prepared: PreparedEntityQuery;
   total: number;
 }
 
@@ -687,10 +720,16 @@ export interface RawEarliestDateBucket {
   key_as_string?: string;
 }
 
+interface RawTermsFacet {
+  buckets?: RawFacetBucket[];
+  doc_count_error_upper_bound?: number;
+}
+
 export interface RawLiteratureBreakdownResponse {
   aggregations: {
-    arxiv_categories?: { buckets?: RawFacetBucket[] };
-    collaboration?: { buckets?: RawFacetBucket[] };
+    arxiv_categories?: RawTermsFacet;
+    author?: RawTermsFacet;
+    collaboration?: RawTermsFacet;
     doc_type?: { buckets?: RawFacetBucket[] };
     earliest_date?: { buckets?: RawEarliestDateBucket[] };
     subject?: { buckets?: RawFacetBucket[] };
@@ -710,7 +749,11 @@ export interface BreakdownYear {
 
 export interface LiteratureBreakdown {
   arxivCategories: BreakdownCount[];
+  arxivCategoriesMaxUndercount?: number;
+  authors?: { recid: string; name: string; papers: number }[];
+  authorsMaxUndercount?: number;
   collaborations: BreakdownCount[];
+  collaborationsMaxUndercount?: number;
   documentTypes: BreakdownCount[];
   subjects: BreakdownCount[];
   totalPapers: number;

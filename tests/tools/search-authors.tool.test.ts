@@ -772,6 +772,7 @@ describe('paging', () => {
 
 describe('zero-hit notice', () => {
   const notice = async (query: string) => {
+    if (/^\d+$/.test(query)) h.route(`/authors/${query}`, new Response(null, { status: 404 }));
     routePage(emptyBody());
     return structured<Output>(await run({ query })).notice ?? '';
   };
@@ -853,6 +854,22 @@ describe('surname-miss notice', () => {
 
   const laterPageMiss = (query: string) =>
     `No profile on this page has a surname in "${query}"; past the profiles that carry the surname, INSPIRE lists ones matched only through name parts read as initials, so these may be other people. If no earlier page listed the surname, check the spelling; to pin one person, search by BAI or ORCID.`;
+
+  it.each(['Ланд', '湯川秀', 'Erwin', 'Schroeding'])('keeps the warning for %s', async (query) => {
+    routePage(
+      authorPage([
+        { control_number: 1019139, name: { value: 'Landau, Lev', native_names: ['Ланда́у'] } },
+        { control_number: 982493, name: { value: 'Yukawa, Hideki', native_names: ['湯川 秀樹'] } },
+        {
+          control_number: 989681,
+          name: { value: 'Schrödinger, Erwin', name_variants: ['Schroedinger, Erwin'] },
+        },
+      ]),
+    );
+    const result = await run({ query });
+    expect(structured<Output>(result).notice).toBe(surnameMiss(query));
+    expect(fullText(result)).toContain(surnameMiss(query));
+  });
 
   it('flags a misspelled surname whose page holds only namesakes-by-initial, ahead of the next-page line', async () => {
     routePage(
@@ -972,6 +989,92 @@ describe('surname-miss notice', () => {
     },
   );
 
+  it.each(['湯川秀樹', '湯川 秀樹', '湯川', 'Ландау', 'ЛЕВ ДАВИДОВИЧ ЛАНДАУ'])(
+    'recognizes a whole native token or name for %s without changing the spelling on display',
+    async (query) => {
+      const native = query.startsWith('湯') ? '湯川 秀樹' : 'Лев Дави́дович Ланда́у';
+      routePage(
+        authorPage(
+          [
+            named(1, 'Doe, Jane'),
+            { control_number: 2, name: { native_names: [' ', native, '[別名]'] } },
+          ],
+          { next: true, total: 10 },
+        ),
+      );
+      const result = await run({ query, limit: 2 });
+      const out = structured<Output>(result);
+      expect(out.notice).toBe(
+        'More results: request page 2 with limit 2. To pin one person, search by BAI or ORCID.',
+      );
+      expect(out.authors[1]?.nativeNames).toEqual([native, '[別名]']);
+      expect(fullText(result)).toContain(`**Native names:** ${native}; \\[別名\\]`);
+      expect(fullText(result)).not.toContain('No profile on this page');
+    },
+  );
+
+  it.each(['湯川 秀樹', '湯川秀樹'])(
+    'keeps the later-page warning for %s when only a given name matches',
+    async (query) => {
+      routePage(
+        authorPage(
+          [
+            {
+              control_number: 1004868,
+              name: { value: 'Ishihara, Hideki', native_names: ['石原 秀樹'] },
+            },
+          ],
+          { total: 2 },
+        ),
+      );
+      const result = await run({ query, page: 2, limit: 1 });
+      expect(structured<Output>(result).notice).toBe(laterPageMiss(query));
+      expect(fullText(result)).toContain(laterPageMiss(query));
+    },
+  );
+
+  it.each(['Schroedinger', 'Schroedinger, Erwin', 'Erwin Schroedinger'])(
+    'checks variant family names for %s without exposing variants',
+    async (query) => {
+      routePage(
+        authorPage([
+          {
+            control_number: 989681,
+            name: {
+              value: 'Schrödinger, Erwin',
+              name_variants: ['Schroedinger, Erwin Rudolf Josef Alexander'],
+            },
+          },
+        ]),
+      );
+      const result = await run({ query });
+      const out = structured<Output>(result);
+      expect(out.notice).toBeUndefined();
+      expect(out.authors[0]).not.toHaveProperty('nameVariants');
+      expect(JSON.stringify(result)).not.toContain('Rudolf Josef Alexander');
+      expect(fullText(result)).not.toContain('No profile on this page');
+    },
+  );
+
+  it('matches an unordered spelling variant only as a whole name and ignores blank spellings', async () => {
+    routePage(
+      authorPage([
+        {
+          control_number: 8,
+          name: { name_variants: [' ', 'Shao Min Chen'], native_names: [' '] },
+        },
+      ]),
+    );
+    const match = await run({ query: 'Shao Min Chen' });
+    const out = structured<Output>(match);
+    expect(out.notice).toBeUndefined();
+    expect(out.authors[0]).not.toHaveProperty('nativeNames');
+    expect(bodyText(match)).not.toContain('Native names');
+    const miss = await run({ query: 'Shao', page: 2 });
+    expect(structured<Output>(miss).notice).toBe(laterPageMiss('Shao'));
+    expect(fullText(miss)).toContain(laterPageMiss('Shao'));
+  });
+
   it('leaves identifier routes alone, whatever names come back', async () => {
     routePage(authorPage([named(1, 'Roe, Richard')]));
 
@@ -1050,6 +1153,45 @@ describe('deleted profiles', () => {
 });
 
 describe('profiles and format() parity', () => {
+  it('keeps visible membership periods in order with recorded current flags independent of dates', async () => {
+    const name = 'CERN-LHC-ATLAS';
+    const record = { $ref: 'https://inspirehep.net/api/experiments/1108541' };
+    routePage(
+      authorPage([
+        {
+          control_number: 2643502,
+          project_membership: [
+            { name, record, start_date: '2020', end_date: '2024', current: true },
+            { name: 'Hidden', record, hidden: true },
+            { name: ' ', record },
+            {
+              name,
+              record: { $ref: 'https://inspirehep.net/experiments/1108541' },
+              start_date: '2019',
+              end_date: '2019',
+              current: false,
+              hidden: false,
+            },
+            { name: 'CLAS' },
+            { name: '[Other]', end_date: '2000' },
+          ],
+        },
+      ]),
+    );
+    const result = await run({ query: '2643502' });
+    expect(structured<Output>(result).authors[0]?.experiments).toEqual([
+      { name, recid: '1108541', startDate: '2020', endDate: '2024', current: true },
+      { name, recid: '1108541', startDate: '2019', endDate: '2019', current: false },
+      { name: 'CLAS' },
+      { name: '[Other]', endDate: '2000' },
+    ]);
+    expect(bodyText(result)).toContain(
+      '**Experiments:**\n- CERN-LHC-ATLAS (2020–2024 · current (INSPIRE): yes · experiment recid 1108541)\n- CERN-LHC-ATLAS (2019–2019 · current (INSPIRE): no · experiment recid 1108541)\n- CLAS\n- \\[Other\\] (?–2000)',
+    );
+    expect(bodyText(result)).not.toContain('Hidden');
+    expect(h.requests).toHaveLength(1);
+  });
+
   const rich = () =>
     authorMetadata({
       stub: true,
@@ -1168,6 +1310,7 @@ describe('profiles and format() parity', () => {
       otherIds: [],
       currentPositions: [],
       pastPositions: [],
+      experiments: [],
       arxivCategories: [],
       advisors: [],
       urls: [],

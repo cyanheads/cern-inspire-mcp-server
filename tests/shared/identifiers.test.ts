@@ -7,7 +7,7 @@
  * @module tests/shared/identifiers.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   arxivIdFromArxivDoi,
@@ -323,9 +323,9 @@ describe('classifyPaperId', () => {
     expect(PAPER_ID_PATTERN.test(id)).toBe(false);
   });
 
-  it('agrees with PAPER_ID_PATTERN on arbitrary identifier-shaped strings', () => {
+  it('agrees with PAPER_ID_PATTERN on arbitrary identifier-shaped strings', async () => {
     const alphabet = fc.constantFrom(...'0123456789.-/:vabhepthAGMdoi10 *?\'"+()\\');
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ unit: alphabet, maxLength: 24 }), (text) => {
         expect(PAPER_ID_PATTERN.test(text)).toBe(classifyPaperId(text) !== undefined);
       }),
@@ -794,6 +794,35 @@ describe('prepareNamedSearchQuery', () => {
     }
   });
 
+  it.each([
+    'legacy_name:"NA61/SHINE"',
+    'ICN: CNRS/IN2P3',
+    'addresses.cities: [A TO Z]',
+    'control_number:[902725 TO 902726]',
+    '[902725 TO 902726]',
+    '/ATLAS/',
+    'CERN OR /A[TB].*/',
+    'NA61\\/SHINE',
+    'GSI \\[Darmstadt\\]',
+    '"GSI [Darmstadt]"',
+    '/',
+    '[ ]',
+    '[/]',
+    '[*]',
+  ])('preserves typed expressions and punctuation alone in %j', (query) => {
+    expect(prepareNamedSearchQuery(query, 'legacy_name').q).toBe(query);
+  });
+
+  it.each([
+    ['NA61/SHINE', 'NA61 SHINE'],
+    ['KEK / Belle', 'KEK Belle'],
+    ['GSI [Darmstadt]', 'GSI Darmstadt'],
+    ['São Paulo/Brazil', '(São Paulo Brazil) OR (Sao Paulo Brazil)'],
+    ['Fréjus [NEMO/2]', '(Fréjus NEMO 2) OR (Frejus NEMO 2)'],
+  ])('separates words before folding the name %j', (query, sent) => {
+    expect(prepareNamedSearchQuery(query, 'legacy_name').q).toBe(sent);
+  });
+
   it('never folds an exact list even when an exact name carries accents', () => {
     expect(
       prepareNamedSearchQuery('legacy_ICN:"São Paulo U." or legacy_ICN:"CERN"', 'legacy_ICN'),
@@ -812,6 +841,9 @@ describe('prepareNamedSearchQuery', () => {
     { shape: 'repeated quote openers with no closer', unit: 'legacy_ICN:"' },
     { shape: 'nested parentheses with accents', unit: '(São ' },
     { shape: 'overlapping field-like prefixes', unit: 'legacy_ICN_a.b ' },
+    { shape: 'unclosed name brackets', unit: 'CERN[/DESY ' },
+    { shape: 'mixed name separators', unit: 'GSI [Darmstadt]/München ' },
+    { shape: 'single very long label', unit: 'a', suffix: ': test' },
     { shape: 'unclosed double quote plus long or run', prefix: 'legacy_ICN:"', unit: ' or x' },
     { shape: 'one long line ending in a break', unit: '§1 x', suffix: '\ny' },
     { shape: 'breaks throughout', unit: '  \r\n' },

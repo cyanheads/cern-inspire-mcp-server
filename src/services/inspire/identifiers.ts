@@ -219,7 +219,8 @@ export function routeAuthorQuery(query: string): AuthorRoute {
   if (ORCID.test(query)) return { matchedAs: 'orcid', q: `ids.value:${query}` };
   if (INSPIRE_ID.test(query)) return { matchedAs: 'inspire_id', q: `ids.value:${query}` };
   if (BAI.test(query)) return { matchedAs: 'bai', q: `ids.value:${query}` };
-  if (RECID.test(query)) return { matchedAs: 'recid', q: `control_number:${query}` };
+  const recid = controlNumber(query);
+  if (recid) return { matchedAs: 'recid', q: `control_number:${recid}` };
   return { matchedAs: 'name', q: query };
 }
 
@@ -241,7 +242,8 @@ export type PreparedEntityQuery =
   | { kind: 'recid'; q: string }
   | { entries: ExactListEntry[]; kind: 'exact_list'; q: string }
   | { foldedQuery: string; kind: 'folded'; q: string }
-  | { kind: 'passthrough'; q: string };
+  | { kind: 'separated'; q: string }
+  | { kind: 'passthrough'; q: string; fallback?: string };
 
 const SPECIAL_LATIN = new Map<string, string>([
   ['ø', 'o'],
@@ -270,9 +272,14 @@ const COMBINING_MARKS = /\p{M}+/gu;
  * single quotes `‘`/`’`. Plain ASCII letters and every non-Latin script are skipped.
  */
 const FOLDABLE_LATIN = /[A-Za-z]\p{M}+|(?:(?![A-Za-z])\p{Script=Latin})\p{M}*|[\u2018\u2019]/gu;
-/** An INSPIRE `field:` prefix at the start of the query or after whitespace or `(`. */
-const FIELD_PREFIX = /(?:^|[\s(])[A-Za-z_][A-Za-z0-9_.-]*:/;
-const CONTROL_NUMBER = /^control_number:(\d{1,9})$/;
+const CONTROL_NUMBER = /^control_number\s*:\s*(?:"(\d{1,9})"|(\d{1,9}))$/;
+
+/** Numeric equivalents of an exact record lookup in the non-literature collections. */
+export function controlNumber(query: string): string | undefined {
+  const match = CONTROL_NUMBER.exec(query);
+  const digits = isRecid(query) ? query : (match?.[1] ?? match?.[2]);
+  return digits?.replace(/^0+(?=\d)/, '');
+}
 
 /**
  * Folds Latin diacritics, special Latin letters (`ø/Ø`, `ł/Ł`, `đ/Đ`, `ß/ẞ`,
@@ -338,13 +345,8 @@ function splitOnOrOutsideQuotes(query: string): string[] | undefined {
 }
 
 function parseExactClause(member: string, exactField: ExactNameField): ExactListEntry | undefined {
-  if (RECID.test(member)) {
-    const canonical = member.replace(/^0+(?=\d)/, '');
-    return { kind: 'recid', value: canonical, clause: `control_number:${canonical}` };
-  }
-  const control = CONTROL_NUMBER.exec(member);
-  if (control?.[1]) {
-    const canonical = control[1].replace(/^0+(?=\d)/, '');
+  const canonical = controlNumber(member);
+  if (canonical) {
     return { kind: 'recid', value: canonical, clause: `control_number:${canonical}` };
   }
   const prefix = `${exactField}:"`;
@@ -369,43 +371,108 @@ function parseExactClause(member: string, exactField: ExactNameField): ExactList
 }
 
 /**
+ * Simple keys in the institution and experiment schemas that could also be read as
+ * words before a prose colon. Dotted and underscored selectors are always fields.
+ */
+const NAME_FIELDS = new Set([
+  'accelerator',
+  'addresses',
+  'collaboration',
+  'core',
+  'deleted',
+  'description',
+  'experiment',
+  'icn',
+  'inactive',
+  'institutions',
+  'self',
+  'urls',
+]);
+
+/** Preserve explicit Lucene syntax, especially regex terms, ranges and escaped separators. */
+function isPlainName(query: string): boolean {
+  return (
+    !/["\\]|(?:^|[\s(])(?:\/\S|')/.test(query) &&
+    !(query.includes('[') && /\sTO\s/i.test(query)) &&
+    hasBalancedParens(query)
+  );
+}
+
+function separatedName(query: string): string {
+  const name = query
+    .replace(/[[\]/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const folded = foldLatinAccents(name);
+  return name === folded ? name : `(${name}) OR (${folded})`;
+}
+
+/** A colon is ambiguous. Search the literal first and consider prose only on a miss. */
+function proseFallback(query: string): string | undefined {
+  const colon = query.indexOf(':');
+  if (colon <= 0 || query.lastIndexOf(':') !== colon || !/\s/.test(query.charAt(colon + 1))) return;
+  const label = query.slice(0, colon).split(/\s+/).at(-1);
+  if (!label || !/^\p{L}+$/u.test(label) || NAME_FIELDS.has(label.toLowerCase())) return;
+  if (!query.slice(colon + 1).trim() || /\b(?:AND|OR|NOT)\b/i.test(query)) return;
+  return separatedName(query.replaceAll(':', ' '));
+}
+
+/**
  * Prepares a post-quote-normalization institution or experiment query for INSPIRE:
  * 1. A bare recid (`^\d{1,9}$`) → `control_number:N`.
  * 2. A multi-entry `or`-separated list where every member is `${exactField}:"..."`,
  *    `control_number:N`, or a bare recid → bare recids rewritten to `control_number:N`
  *    and members joined with upper-case `OR`, returning parsed entry descriptors.
- * 3. Free text (no `field:` prefix, no `"`, balanced parentheses) whose Latin accent
- *    fold differs from the original → `(<original>) OR (<folded>)`.
- * 4. Everything else passes through untouched.
+ * 3. Separate punctuation in plain names before searching for both accent forms.
+ * 4. Keep field expressions intact. A possible prose colon gets a fallback on zero hits.
  */
 export function prepareNamedSearchQuery(
   query: string,
   exactField: ExactNameField,
 ): PreparedEntityQuery {
-  if (isRecid(query)) {
-    return { kind: 'recid', q: `control_number:${query}` };
+  const recid = controlNumber(query);
+  if (recid) {
+    return { kind: 'recid', q: `control_number:${recid}` };
   }
   const parts = splitOnOrOutsideQuotes(query);
   if (parts !== undefined) {
     const entries: ExactListEntry[] = [];
-    let allExact = true;
+    const clauses: string[] = [];
+    let depth = 0;
     for (const part of parts) {
-      const parsed = parseExactClause(part, exactField);
-      if (!parsed) {
-        allExact = false;
-        break;
+      // Parentheses may wrap whole OR lists or individual entries, never part of a name.
+      let start = 0;
+      let end = part.length;
+      while (start < end && (part[start] === '(' || /\s/.test(part.charAt(start)))) {
+        if (part[start++] === '(') depth++;
       }
+      while (end > start && (part[end - 1] === ')' || /\s/.test(part.charAt(end - 1)))) {
+        if (part[--end] === ')') depth--;
+      }
+      const parsed = parseExactClause(part.slice(start, end), exactField);
+      if (!parsed || depth < 0) break;
       entries.push(parsed);
+      clauses.push(part.slice(0, start) + parsed.clause + part.slice(end));
     }
-    if (allExact) {
+    if (entries.length === parts.length && depth === 0) {
       return {
         kind: 'exact_list',
-        q: entries.map((entry) => entry.clause).join(' OR '),
+        q: clauses.join(' OR '),
         entries,
       };
     }
   }
-  if (!query.includes('"') && !FIELD_PREFIX.test(query) && hasBalancedParens(query)) {
+  if (isPlainName(query)) {
+    if (query.includes(':')) {
+      const fallback = proseFallback(query);
+      return fallback
+        ? { kind: 'passthrough', q: query, fallback }
+        : { kind: 'passthrough', q: query };
+    }
+    // A bracket followed by a group can be link text. Keep its boundaries for the escaped echo.
+    if (!query.includes('](') && /[[\]/]/.test(query) && /[\p{L}\p{N}]/u.test(query)) {
+      return { kind: 'separated', q: separatedName(query) };
+    }
     const folded = foldLatinAccents(query);
     if (folded !== query) {
       return { kind: 'folded', q: `(${query}) OR (${folded})`, foldedQuery: folded };

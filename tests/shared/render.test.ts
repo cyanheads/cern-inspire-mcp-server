@@ -12,7 +12,7 @@
  * @module tests/shared/render.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   atLineStart,
@@ -139,8 +139,8 @@ describe('errorText', () => {
     expect(errorText(`نامه${ZWNJ}ها क्${ZWJ}ष`)).toBe(`نامه${ZWNJ}ها क्${ZWJ}ष`);
   });
 
-  it('never leaves a line break, control, or stripped format character', () => {
-    fc.assert(
+  it('never leaves a line break, control, or stripped format character', async () => {
+    await fc.assert(
       fc.property(nasty, (text) => {
         const out = errorText(text);
         expect(out).not.toMatch(LINE_BREAK);
@@ -228,8 +228,8 @@ describe('inline', () => {
     expect(inline('𝒳[𝒴]')).toBe('𝒳\\[𝒴\\]');
   });
 
-  it('never emits a line break, a stripped character, an unescaped bracket, or a raw angle bracket', () => {
-    fc.assert(
+  it('never emits a line break, a stripped character, an unescaped bracket, or a raw angle bracket', async () => {
+    await fc.assert(
       fc.property(nasty, (text) => {
         const out = inline(text);
         expect(out).not.toMatch(LINE_BREAK);
@@ -264,8 +264,8 @@ describe('cell', () => {
     expect(splitRow(row)).toEqual(['', ' x \\| y z \\| w ', ' second ', '']);
   });
 
-  it('never splits a row, whatever the text', () => {
-    fc.assert(
+  it('never splits a row, whatever the text', async () => {
+    await fc.assert(
       fc.property(nasty, nasty, (a, b) => {
         const row = `| ${cell(a)} | ${cell(b)} |`;
         expect(row).not.toMatch(LINE_BREAK);
@@ -315,8 +315,8 @@ describe('quote', () => {
     expect(quote('a\tb')).toBe('> a b');
   });
 
-  it('puts every output line inside the quote, whatever the text', () => {
-    fc.assert(
+  it('puts every output line inside the quote, whatever the text', async () => {
+    await fc.assert(
       fc.property(nasty, (text) => {
         const out = quote(text);
         expect(out).not.toContain('\r');
@@ -370,8 +370,8 @@ describe('fenced', () => {
     expect(fenced('', 'bibtex')).toBe('```bibtex\n\n```');
   });
 
-  it('cannot be closed early by the text it carries', () => {
-    fc.assert(
+  it('cannot be closed early by the text it carries', async () => {
+    await fc.assert(
       fc.property(nasty, (text) => {
         const out = fenced(text, 'bibtex');
         const lines = out.split('\n');
@@ -418,8 +418,8 @@ describe('printUrl', () => {
     );
   });
 
-  it('never emits whitespace, brackets, angle brackets, pipes, or stripped characters', () => {
-    fc.assert(
+  it('never emits whitespace, brackets, angle brackets, pipes, or stripped characters', async () => {
+    await fc.assert(
       fc.property(nasty, (text) => {
         const out = printUrl(text);
         expect(out).not.toMatch(STRIPPED);
@@ -583,13 +583,13 @@ describe('emphasis delimiters', () => {
     expect(atLineStart(inline('___'))).toBe('\\_\\_\\_');
   });
 
-  it('never leaves an asterisk unescaped or an underscore that could pair, whatever the text', () => {
+  it('never leaves an asterisk unescaped or an underscore that could pair, whatever the text', async () => {
     const delimited = fc
       .array(fc.oneof(nasty, fc.constantFrom('_', '*', '__', '**', 'p_T', 'x_{', '}_', 'σ_γ')), {
         maxLength: 8,
       })
       .map((parts) => parts.join(''));
-    fc.assert(
+    await fc.assert(
       fc.property(delimited, (text) => {
         for (const out of [inline(text), cell(text), quote(text)]) {
           expect(allEscaped(out, '*')).toBe(true);
@@ -633,11 +633,11 @@ describe('strikethrough delimiters', () => {
     expect(atLineStart(inline('~~~ code'))).toBe('\\~\\~\\~ code');
   });
 
-  it('never leaves a tilde unescaped, whatever the text', () => {
+  it('never leaves a tilde unescaped, whatever the text', async () => {
     const tilded = fc
       .array(fc.oneof(nasty, fc.constantFrom('~', '~~', '~~~', 'Fig.~1', '\\~')), { maxLength: 8 })
       .map((parts) => parts.join(''));
-    fc.assert(
+    await fc.assert(
       fc.property(tilded, (text) => {
         for (const out of [inline(text), cell(text), quote(text)]) {
           expect(allEscaped(out, '~')).toBe(true);
@@ -703,8 +703,8 @@ describe('callerEcho', () => {
     expect(callerEcho('a\\*b\\_c')).toBe('a\\*b\\_c');
   });
 
-  it('matches inline() on text with no asterisk, underscore, tilde, or angle bracket', () => {
-    fc.assert(
+  it('matches inline() on text with no asterisk, underscore, tilde, or angle bracket', async () => {
+    await fc.assert(
       fc.property(
         nasty.map((text) => text.replace(/[*_~<>]/g, '')),
         (text) => {
@@ -715,14 +715,14 @@ describe('callerEcho', () => {
     );
   });
 
-  it('keeps every asterisk, underscore, and tilde and stays inline-safe, whatever the text', () => {
+  it('keeps every asterisk, underscore, and tilde and stays inline-safe, whatever the text', async () => {
     const delimited = fc
       .array(fc.oneof(nasty, fc.constantFrom('*', '_', '~', 'higgs*', 'p_T', '\\*')), {
         maxLength: 8,
       })
       .map((parts) => parts.join(''));
     const delimiters = (text: string) => text.match(/[*_~]/g)?.length ?? 0;
-    fc.assert(
+    await fc.assert(
       fc.property(delimited, (text) => {
         const out = callerEcho(text);
         expect(delimiters(out)).toBe(delimiters(text));
@@ -737,7 +737,7 @@ describe('callerEcho', () => {
     );
   });
 
-  it('keeps every > and every < that opens no markup, and leaves none that does, whatever the text', () => {
+  it('keeps every > and every < that opens no markup, and leaves none that does, whatever the text', async () => {
     const angled = fc
       .array(
         fc.oneof(
@@ -748,7 +748,7 @@ describe('callerEcho', () => {
       )
       .map((parts) => parts.join(''));
     const count = (text: string, part: string) => text.split(part).length - 1;
-    fc.assert(
+    await fc.assert(
       fc.property(angled, (text) => {
         const out = callerEcho(text);
         expect(out).not.toMatch(MARKUP_OPENER);
@@ -785,8 +785,8 @@ describe('identifier', () => {
     expect(identifier('a\r\n# injected')).toBe('a # injected');
   });
 
-  it('renders every string exactly as callerEcho() does', () => {
-    fc.assert(
+  it('renders every string exactly as callerEcho() does', async () => {
+    await fc.assert(
       fc.property(nasty, (text) => {
         expect(identifier(text)).toBe(callerEcho(text));
       }),

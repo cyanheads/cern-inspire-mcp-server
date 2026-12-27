@@ -15,7 +15,7 @@ import { createPacer } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { allResourceDefinitions } from '@/mcp-server/resources/definitions/index.js';
 import { inspireLiteratureResource } from '@/mcp-server/resources/definitions/inspire-literature.resource.js';
-import { getPaperTool } from '@/mcp-server/tools/definitions/get-paper.tool.js';
+import { getPaperTool, paperDossierSchema } from '@/mcp-server/tools/definitions/get-paper.tool.js';
 import { MARKUP_AS_TEXT, PUBLISHER_MARKUP } from '../fixtures/inspire-markup.js';
 import {
   CONFERENCE_PAPERS,
@@ -28,6 +28,7 @@ import {
   literaturePage,
   MATERIAL_PAPERS,
   mergedRecidResponse,
+  multilingualPaper,
   notFoundBody,
   REFERENCE_PAPERS,
   rateLimitResponse,
@@ -146,6 +147,26 @@ describe('params', () => {
 });
 
 describe('handler', () => {
+  it('serves language tags and printed affiliations without contacts in the cached dossier', async () => {
+    routeRecord(multilingualPaper());
+    routeData();
+    const paper = paperDossierSchema.parse(await read(HIGGS.recid));
+    expect(paper.languages).toEqual(['en', 'fr', 'de']);
+    expect(paper.titleTranslations).toEqual([
+      { title: 'Einstein [text]', language: 'de' },
+      { title: 'Untyped' },
+    ]);
+    expect(paper.authors[0]).not.toHaveProperty('rawAffiliations');
+    expect(paper.authors[1]?.rawAffiliations).toEqual([
+      'Lab [one]',
+      'Institute',
+      'Faculty Paris',
+      'College',
+    ]);
+    expect(paper.supervisors?.[0]?.rawAffiliations).toEqual(['University', 'Campus']);
+    expect(JSON.stringify(paper)).not.toContain('example.invalid');
+  });
+
   it('shares contributor roles and public document metadata at the first 25 entries', async () => {
     routeRecord(
       dossierMetadata(30, {

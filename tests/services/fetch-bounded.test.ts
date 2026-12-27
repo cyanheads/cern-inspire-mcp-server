@@ -116,13 +116,13 @@ describe('fetchBounded accept-list', () => {
     expect(error.message).not.toContain('secret-token');
   });
 
-  it('carries the Retry-After header of an unlisted 429 in the error data', async () => {
+  it('reports Retry-After in whole seconds for an unlisted 429', async () => {
     const error = (await fetchBounded(
       URL_UNDER_TEST,
       options({ fetch: answer('', { status: 429, headers: { 'retry-after': '12' } }) }),
     ).catch((e: unknown) => e)) as McpError;
 
-    expect(error.data).toMatchObject({ retryAfter: '12' });
+    expect(error.data).toMatchObject({ retryAfter: 12 });
   });
 });
 

@@ -50,7 +50,7 @@ export interface FailureSuiteOptions {
   /** Runs the tool once on valid input. */
   run(options?: RunToolContractOptions): Promise<ToolResult>;
   /**
-   * When set, HTTP 504 and a hanging attempt map to this declared non-retried
+   * When set, HTTP 504 and hanging attempts exhaust retries with this declared
    * contract reason instead of an unreasoned `Timeout` (e.g. `export_too_slow`).
    */
   timeoutReason?: string;
@@ -150,11 +150,11 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
       expect(h.requests).toHaveLength(0);
     });
 
-    // The message's own "retry after N s." is not the term: the closing line reads "· retry after N".
+    // Require the closing line's separator so the wait in the message alone cannot pass.
     it('names the 429 wait among the closing content[] terms', async () => {
       options.install(h, rateLimitResponse('120'));
 
-      expect(fullText(await run())).toMatch(/ · retry after 120(?: · |\))/);
+      expect(fullText(await run())).toMatch(/ · retry after 120 s(?: · |\))/);
     });
 
     it('names the pacer_shed wait among the closing content[] terms', async () => {
@@ -167,7 +167,7 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
 
       const wait = errorEnvelope(result).data?.retryAfter;
       expect(wait).toBeGreaterThan(0);
-      expect(fullText(result)).toMatch(new RegExp(` · retry after ${wait}(?: · |\\))`));
+      expect(fullText(result)).toMatch(new RegExp(` · retry after ${wait} s(?: · |\\))`));
     });
 
     it.each(options.unreadable)('reports %s as upstream_unreadable', async (_label, reply) => {
@@ -228,13 +228,13 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
 
     if (options.timeoutReason) {
       const slowReason = options.timeoutReason;
-      it(`reports HTTP 504 as ${slowReason} without retrying`, async () => {
+      it(`reports persistent HTTP 504 as ${slowReason} after retries`, async () => {
         options.install(h, new Response('upstream trouble', { status: 504 }));
 
         const error = expectDeclared(await run(), slowReason);
 
         expect(error.data?.retryable).toBe(false);
-        expect(h.requests.filter(isAttempt)).toHaveLength(1);
+        expect(h.requests.filter(isAttempt)).toHaveLength(3);
       });
     }
 
@@ -273,7 +273,7 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
 
     it(
       options.timeoutReason
-        ? `reports an upstream that never answers as ${options.timeoutReason} in one attempt`
+        ? `reports an upstream that never answers as ${options.timeoutReason} after retries`
         : 'reports an upstream that never answers as Timeout inside the call budget',
       async () => {
         h = startHarness({ fetch: hangingFetch() });
@@ -284,7 +284,7 @@ export function describeFailureClasses(options: FailureSuiteOptions): void {
         if (options.timeoutReason) {
           const error = expectDeclared(result, options.timeoutReason);
           expect(error.data?.retryable).toBe(false);
-          expect(h.requests.filter(isAttempt)).toHaveLength(1);
+          expect(h.requests.filter(isAttempt)).toHaveLength(3);
         } else {
           expect(errorEnvelope(result).code).toBe(JsonRpcErrorCode.Timeout);
         }

@@ -4,7 +4,7 @@
  * bounds of both.
  * @module tests/shared/query-fields.test
  */
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import {
   arxivVersionNotice,
@@ -13,6 +13,7 @@ import {
   normalizeQueryQuotes,
   unversionArxivIds,
 } from '@/mcp-server/tools/inputs.js';
+import { quoteQueryTerms } from '@/mcp-server/tools/quote-query-terms.js';
 import { measureGrowth } from '../fixtures/measure-growth.js';
 
 describe('hasEmptyQueryField', () => {
@@ -346,7 +347,7 @@ describe('unversionArxivIds', () => {
     expect(unversionArxivIds(query)).toEqual({ query, rewrites: [] });
   });
 
-  it('only ever deletes version suffixes, reports exactly when it changes the query, and is idempotent', () => {
+  it('only ever deletes version suffixes, reports exactly when it changes the query, and is idempotent', async () => {
     const token = fc.constantFrom(
       'arxiv:',
       'arxiv',
@@ -369,7 +370,7 @@ describe('unversionArxivIds', () => {
       '\n',
       'x',
     );
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(token, { maxLength: 24 }).map((tokens) => tokens.join('')),
         (query) => {
@@ -418,6 +419,74 @@ describe('unversionArxivIds', () => {
           unversionArxivIds,
           { small: input(5_000), large: input(size) },
           { maxLargeMs: 100, maxRatio: 256 },
+        );
+        expect(growth.withinLimits, `${size}: ${growth.summary}`).toBe(true);
+      }
+    },
+  );
+});
+
+describe('quoteQueryTerms', () => {
+  it.each([
+    ['find a-theorem and J-PARC', 'find "a-theorem" and "J-PARC"'],
+    ['a Witten and(J/psi or Type-II)', 'a Witten and("J/psi" or "Type-II")'],
+    ['F TYPE-II or Cn-test or keyword/X', 'F "TYPE-II" or "Cn-test" or "keyword/X"'],
+    ["a D'Hoker and J/psi", 'a D\'Hoker and "J/psi"'],
+    [
+      't "J/psi" and t:/J\\/psi/ or not (T-duality)',
+      't "J/psi" and t:/J\\/psi/ or not ("T-duality")',
+    ],
+    ['doi: not 10.1234/(A) or doi:10.1234/xx?', 'doi: not "10.1234/(A)" or doi:10.1234/xx?'],
+    ['doi:10.1234/A"B\\C or J/psi', 'doi:"10.1234/A\\"B\\\\C" or "J/psi"'],
+    ['j/psi or a:"R-parity" and DOI:10.1234/X', '"j/psi" or a:"R-parity" and DOI:"10.1234/X"'],
+  ])('quotes %s once', (query, sent) => {
+    expect(quoteQueryTerms(query, 'literature').query).toBe(sent);
+    expect(quoteQueryTerms(sent, 'literature')).toMatchObject({ query: sent, notices: [] });
+  });
+
+  it.each([
+    't search by doi 10.1234/x',
+    'D-branes or dE/dx or du-2018 or dadd-2019 or dupd-2021 or date-2023',
+    'j/ or t- or first-author Witten or type-code article',
+    'doi:10.1234/example* or doi 10.1234/example?',
+    'doi:"10.1234/abc\\"xyz" or doi \'10.1234/(abc)\'',
+  ])('preserves literal values in %s', (query) => {
+    expect(quoteQueryTerms(query, 'literature').query).toBe(query);
+  });
+
+  it.for([
+    { shape: 'digits', unit: '1', prefix: 'doi:10.1234/' },
+    { shape: 'embedded quotes and backslashes', unit: '"\\', prefix: 'doi:10.1234/' },
+    { shape: 'nested unclosed openers', unit: '(', prefix: 'doi:10.1234/a' },
+    { shape: 'nested DOI parentheses', unit: '(', prefix: 'doi:10.1234/a', balanced: true },
+    { shape: 'overlapping aliases', unit: 'doi:', suffix: '10.1234/x(' },
+    { shape: 'unclosed regex', unit: 'J/psi or ', prefix: 't:/' },
+    { shape: 'unclosed quote', unit: 'J/psi or ', prefix: 't:"' },
+    { shape: 'single quotes', unit: "'t Hooft and " },
+    { shape: 'compounds', unit: 'J/psi or ' },
+    { shape: 'spaced operators', unit: 'R parity or ' },
+    { shape: 'long compound', unit: 'x', prefix: 'J/' },
+    { shape: 'nested fields', unit: '(', prefix: 't:' },
+    { shape: 'one long line ending in a break', unit: '¶1 x', suffix: '\ny' },
+    { shape: 'breaks throughout', unit: '  \r\n' },
+  ])(
+    'bounds literal scanning on $shape over a 64x span using thread CPU',
+    { timeout: 0 },
+    ({ unit, prefix = '', suffix = '', balanced }) => {
+      const input = (size: number) => {
+        const n = Math.ceil(size / (balanced ? 2 : unit.length));
+        return `${prefix}${unit.repeat(n)}${balanced ? ')'.repeat(n) : suffix}`;
+      };
+      const scan = (query: string) => {
+        const normalized = normalizeQueryQuotes(query);
+        hasEmptyQueryField(normalized.query);
+        return quoteQueryTerms(normalized.query, 'literature');
+      };
+      for (const size of [10_000, 20_000, 40_000, 80_000, 160_000, 320_000]) {
+        const growth = measureGrowth(
+          scan,
+          { small: input(5000), large: input(size) },
+          { maxLargeMs: 250, maxRatio: 256 },
         );
         expect(growth.withinLimits, `${size}: ${growth.summary}`).toBe(true);
       }

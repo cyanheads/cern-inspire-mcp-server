@@ -681,7 +681,7 @@ describe('caller cancellation', () => {
   });
 });
 
-describe('export_too_slow non-retried failure mapping', () => {
+describe('export_too_slow after retries', () => {
   const exportPage = (size = 100, call = h.call()) =>
     h.service.exportCitations(
       { query: 'collaboration:ATLAS', format: 'bibtex', sort: 'relevance', page: 1, size },
@@ -692,7 +692,7 @@ describe('export_too_slow non-retried failure mapping', () => {
     ['HTTP 502', () => new Response('Bad Gateway', { status: 502 })],
     ['HTTP 504', () => new Response('Gateway Timeout', { status: 504 })],
   ])(
-    'fails fast in 1 attempt as export_too_slow on %s for citation exports',
+    'reports export_too_slow after exhausting %s retries for citation exports',
     async (_label, reply) => {
       h.route('/literature', reply);
 
@@ -703,12 +703,13 @@ describe('export_too_slow non-retried failure mapping', () => {
         reason: 'export_too_slow',
         retryable: false,
         size: 100,
+        retryAttempts: 3,
       });
-      expect(h.requests).toHaveLength(1);
+      expect(h.requests).toHaveLength(3);
     },
   );
 
-  it('fails fast in 1 attempt as export_too_slow on a 15 s attempt timeout for citation exports', async () => {
+  it('keeps all three 15 s export timeouts inside one call budget', async () => {
     h.dispose();
     h = createServiceHarness({ fetch: hangingFetch() });
     const started = Date.now();
@@ -721,10 +722,62 @@ describe('export_too_slow non-retried failure mapping', () => {
       reason: 'export_too_slow',
       retryable: false,
       size: 50,
+      retryAttempts: 3,
     });
+    expect(h.requests).toHaveLength(3);
+    expect(elapsed).toBeGreaterThanOrEqual(45_000);
+    expect(elapsed).toBeLessThan(CALL_BUDGET_MS);
+  });
+
+  it('retries a stalled export body without discarding the original selection', async () => {
+    h.dispose();
+    let attempts = 0;
+    h = createServiceHarness({
+      fetch: async (_input, init) => {
+        if (++attempts > 1) return new Response('@article{A:2024a,\n title="T"\n}\n');
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+                once: true,
+              });
+            },
+          }),
+        );
+      },
+    });
+    const outcome = await settle(() => exportPage(1));
+    expect(outcome.ok && outcome.value.entries[0]?.texkey).toBe('A:2024a');
+    expect(h.requests).toHaveLength(2);
+    expect(h.requests[1]?.url.href).toBe(h.requests[0]?.url.href);
+  });
+
+  it('does not relabel a short call deadline as a slow page', async () => {
+    h.route('/literature', () => new Response('Bad Gateway', { status: 502 }));
+    const error = errorOf(await settle(() => exportPage(1, h.call(500))));
+    expect(error.code).toBe(JsonRpcErrorCode.Timeout);
+    expect(error.data?.reason).toBe('retry_deadline_exceeded');
     expect(h.requests).toHaveLength(1);
-    expect(elapsed).toBeGreaterThanOrEqual(15_000);
-    expect(elapsed).toBeLessThan(20_000);
+  });
+
+  it('keeps a failed verification count distinct from an export failure', async () => {
+    h.route('/literature', new Response('@article{A:2024a,\n title="T"\n}\n'), {
+      when: (params) => params.has('format'),
+    });
+    h.route('/literature', () => new Response('down', { status: 502 }));
+
+    const error = errorOf(
+      await settle(() =>
+        h.service.exportCitations(
+          { query: 'x', format: 'bibtex', sort: 'relevance', page: 2, size: 1 },
+          h.call(),
+        ),
+      ),
+    );
+
+    expect(error.data).toMatchObject({ status: 502, retryAttempts: 3 });
+    expect(error.data?.reason).toBeUndefined();
+    expect(h.requests.filter(({ params }) => params.has('format'))).toHaveLength(1);
   });
 
   it('keeps retrying export 503, 429, and network failures', async () => {

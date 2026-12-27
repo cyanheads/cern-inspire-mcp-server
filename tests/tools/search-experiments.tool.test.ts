@@ -273,6 +273,47 @@ describe('query routing', () => {
     expect(fullText(result)).toContain('legacy_name:"CERN-LHC-ATLAS"');
   });
 
+  it('reports the name sent to INSPIRE on both surfaces', async () => {
+    routePage();
+    const result = await run({ query: 'NA61/SHINE' });
+    expect(params()?.get('q')).toBe('NA61 SHINE');
+    expect(structured<Output>(result).notice).toContain('NA61 SHINE');
+    expect(fullText(result)).toContain('NA61 SHINE');
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it('retrieves the same page with a prose colon removed only after zero matches', async () => {
+    h.route('/experiments', jsonResponse(emptyBody()), { once: true });
+    routePage(pageOf(1, { total: 3, next: true }));
+    const result = await run({ query: 'KEK Belle: Tokyo', page: 2, limit: 1 });
+    expect(
+      h.requests.map(({ params }) => [params.get('q'), params.get('page'), params.get('size')]),
+    ).toEqual([
+      ['KEK Belle: Tokyo', '2', '1'],
+      ['KEK Belle Tokyo', '2', '1'],
+    ]);
+    expect(structured<Output>(result)).toMatchObject({ shown: 1, totalCount: 3, nextPage: 3 });
+    expect(fullText(result)).toContain('KEK Belle Tokyo');
+  });
+
+  it.each([
+    'experiment: ATLAS',
+    'addresses.country_code: CH',
+    'legacy_name: DUNE',
+    'X: "CNRS/IN2P3"',
+  ])('never substitutes free text for the field expression %s', async (query) => {
+    routePage(emptyBody());
+    await run({ query });
+    expect(h.requests.map(({ params }) => params.get('q'))).toEqual([query]);
+  });
+
+  it('keeps a positive total when the requested page is empty', async () => {
+    routePage(pageOf(0, { total: 1 }));
+    const result = await run({ query: 'KEK Belle: Tokyo', page: 2, limit: 1 });
+    expect(structured<Output>(result)).toMatchObject({ totalCount: 1, shown: 0 });
+    expect(h.requests).toHaveLength(1);
+  });
+
   it('folds accented Latin free text into (orig) OR (folded) in one request with a notice on both surfaces', async () => {
     // Captured shape from issue-43/captures/frejus-or.json
     routePage(
@@ -299,6 +340,7 @@ describe('query routing', () => {
 
   it('rewrites a multi-entry exact legacy_name/recid list with upper-case OR and reports missing entries case-sensitively', async () => {
     // Captured shape from issue-44/captures/exp-multi-legacy-name.json
+    h.route('/experiments', jsonResponse(emptyBody()), { once: true });
     routePage(
       experimentPage([
         experimentMetadata({ control_number: 1346343, legacy_name: 'DUNE' }),
@@ -307,12 +349,18 @@ describe('query routing', () => {
     );
 
     const matched = await run({ query: 'legacy_name:"CERN-LHC-ATLAS" or 1346343' });
-    expect(h.requests).toHaveLength(1);
-    expect(params()?.get('q')).toBe('legacy_name:"CERN-LHC-ATLAS" OR control_number:1346343');
+    expect(h.requests).toHaveLength(2);
+    expect(params()?.get('q')).toBe(
+      'deleted_records.$ref:"https://inspirehep.net/api/experiments/1346343"',
+    );
+    expect(h.requests[1]?.params.get('q')).toBe(
+      'legacy_name:"CERN-LHC-ATLAS" OR control_number:1346343',
+    );
     expect(structured<Output>(matched).notice).toBeUndefined();
 
     // Leading-zero recids canonicalize so returned records match without false misses
     h = startHarness();
+    h.route('/experiments', jsonResponse(emptyBody()), { once: true });
     routePage(
       experimentPage([
         experimentMetadata({ control_number: 1346343, legacy_name: 'DUNE' }),
@@ -322,7 +370,7 @@ describe('query routing', () => {
     const padded = await run({
       query: 'legacy_name:"CERN-LHC-ATLAS" or 001346343 or control_number:001346343',
     });
-    expect(params()?.get('q')).toBe(
+    expect(h.requests[1]?.params.get('q')).toBe(
       'legacy_name:"CERN-LHC-ATLAS" OR control_number:1346343 OR control_number:1346343',
     );
     expect(structured<Output>(padded).notice).toBeUndefined();
@@ -794,6 +842,7 @@ describe('zero-hit notice', () => {
   });
 
   it('names a recid that matches no experiment record, without name advice, on both surfaces', async () => {
+    h.route('/experiments/999999999', new Response(null, { status: 404 }));
     routePage(emptyBody());
 
     const result = await run({ query: '999999999' });
@@ -937,6 +986,49 @@ describe('lifecycle fields', () => {
 });
 
 describe('records and format() parity', () => {
+  it('lists linked phases in order without following links or widening the literature query', async () => {
+    routePage(
+      experimentPage([
+        {
+          control_number: 1109214,
+          legacy_name: 'FNAL-E-0740',
+          related_records: [
+            {
+              record: { $ref: 'https://inspirehep.net/api/experiments/1110315' },
+              relation: 'successor',
+            },
+            {
+              record: { $ref: 'https://inspirehep.net/experiments/1108251' },
+              relation: 'predecessor',
+            },
+            { record: { $ref: 'https://inspirehep.net/experiments/1346343/' }, relation: 'parent' },
+            {
+              record: { $ref: 'https://inspirehep.net/api/experiments/1109214' },
+              relation: 'commented',
+            },
+            { record: { $ref: 'https://inspirehep.net/api/experiments/123' } },
+            { record: { $ref: 'https://inspirehep.net/api/experiments/456' }, relation: '[type]' },
+          ],
+        },
+      ]),
+    );
+    const result = await run({ query: '1109214' });
+    const [record] = structured<Output>(result).experiments;
+    expect(record?.relatedRecords).toEqual([
+      { recid: '1110315', relation: 'successor' },
+      { recid: '1108251', relation: 'predecessor' },
+      { recid: '1346343', relation: 'parent' },
+      { recid: '1109214', relation: 'commented' },
+      { recid: '123' },
+      { recid: '456', relation: '[type]' },
+    ]);
+    expect(record?.literatureQuery).toBe('accelerator_experiments.legacy_name:"FNAL-E-0740"');
+    expect(bodyText(result)).toContain(
+      '**Related experiment recids:** successor 1110315; predecessor 1108251; parent 1346343; commented 1109214; 123 (no relation type); \\[type\\] 456',
+    );
+    expect(h.requests).toHaveLength(1);
+  });
+
   const rich = () =>
     experimentMetadata({
       long_name: 'A Toroidal LHC ApparatuS',
@@ -1036,6 +1128,7 @@ describe('records and format() parity', () => {
       ongoing: false,
       urls: [],
       nameVariants: [],
+      relatedRecords: [],
       literatureQuery: 'accelerator_experiments.legacy_name:"FNAL-E-0001"',
     });
     expect(bodyText(result)).toBe(

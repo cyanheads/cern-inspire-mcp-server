@@ -44,6 +44,7 @@ import {
   MALDACENA,
   MATERIAL_PAPERS,
   mergedRecidResponse,
+  multilingualPaper,
   notFoundBody,
   omit,
   REFERENCE_PAPERS,
@@ -105,6 +106,33 @@ const routeRecord = (metadata = dossierMetadata(3)) =>
 const routeData = (body: unknown = dataPage()) => h.route('/data', jsonResponse(body));
 
 describe('contributors and attached documents', () => {
+  it('renders printed affiliations, languages, and translated titles on later pages without contacts', async () => {
+    routeRecord(multilingualPaper());
+    routeData();
+    const result = await run({ paper: HIGGS.recid, author_offset: 1 });
+    expect(structured<Dossier>(result)).toMatchObject({
+      title: 'Title',
+      alternateTitles: ['Alternate'],
+      languages: ['en', 'fr', 'de'],
+      titleTranslations: [{ title: 'Einstein [text]', language: 'de' }, { title: 'Untyped' }],
+      authors: [
+        {
+          name: 'B',
+          affiliations: [],
+          rawAffiliations: ['Lab [one]', 'Institute', 'Faculty Paris', 'College'],
+        },
+      ],
+      supervisors: [{ name: 'C', affiliations: [], rawAffiliations: ['University', 'Campus'] }],
+    });
+    const text = bodyText(result);
+    expect(text).toContain('**Languages:** en, fr, de');
+    expect(text).toContain('Einstein \\[text\\] (de)');
+    expect(text).toContain('Untyped');
+    expect(text).toContain('as printed: Lab \\[one\\]; Institute; Faculty Paris; College');
+    expect(text).toContain('as printed: University; Campus');
+    expect(JSON.stringify(result)).not.toContain('example.invalid');
+  });
+
   it('delimits attachment destinations containing unmatched parentheses', async () => {
     routeRecord(
       dossierMetadata(0, {
@@ -302,7 +330,7 @@ describe('the paper input', () => {
     `  ${HIGGS.doi}  `,
   ];
 
-  it.each(DOI_FORMS)('resolves %j with q=doi:<doi>', async (paper) => {
+  it.each(DOI_FORMS)('resolves %j with a quoted DOI', async (paper) => {
     routeResolve();
     routeRecord();
     routeData();
@@ -310,14 +338,14 @@ describe('the paper input', () => {
     const result = await run({ paper });
 
     expect(structured<Dossier>(result)).toMatchObject({ recid: HIGGS.recid, resolvedAs: 'doi' });
-    expect(resolveRequest()?.params.get('q')).toBe(`doi:${HIGGS.doi}`);
+    expect(resolveRequest()?.params.get('q')).toBe(`doi:"${HIGGS.doi}"`);
     expect(h.requests).toHaveLength(3);
   });
 
   it('resolves an unstored 10.48550/arXiv DOI via arxiv: fallback in 2 resolve requests with resolvedAs: arxiv', async () => {
     h.route('/literature', (request) => {
       const q = new URL(request.url).searchParams.get('q');
-      if (q === 'doi:10.48550/arXiv.1207.7214') {
+      if (q === 'doi:"10.48550/arXiv.1207.7214"') {
         return jsonResponse(
           literaturePage([
             literatureMetadata({
@@ -347,7 +375,7 @@ describe('the paper input', () => {
           (r) => r.params.get('fields') === 'control_number,dois.value,arxiv_eprints.value,texkeys',
         )
         .map((r) => r.params.get('q')),
-    ).toEqual(['doi:10.48550/arXiv.1207.7214', 'arxiv:1207.7214']);
+    ).toEqual(['doi:"10.48550/arXiv.1207.7214"', 'arxiv:1207.7214']);
   });
 
   it('resolves a stored 10.48550/arXiv DOI directly as doi in 1 resolve request', async () => {
@@ -376,7 +404,7 @@ describe('the paper input', () => {
 
     expect(errorEnvelope(result).data?.reason).toBe('paper_not_found');
     expect(h.requests.map((r) => r.params.get('q'))).toEqual([
-      'doi:10.48550/arXiv.9999.99999',
+      'doi:"10.48550/arXiv.9999.99999"',
       'arxiv:9999.99999',
     ]);
   });
@@ -1496,7 +1524,7 @@ describe('paper_not_found', () => {
     expect(error.data?.reason).toBe('paper_not_found');
     expect(error.data?.paper).toBe('10.17182/hepdata.98625');
     expect(h.requests).toHaveLength(1);
-    expect(resolveRequest()?.params.get('q')).toBe('doi:10.17182/hepdata.98625');
+    expect(resolveRequest()?.params.get('q')).toBe('doi:"10.17182/hepdata.98625"');
   });
 
   it.each([
@@ -1537,7 +1565,7 @@ describe('paper_not_found', () => {
     const result = await run({ paper: '10.17182/hepdata.182472.v1' });
 
     expect(structured<Dossier>(result)).toMatchObject({ recid: HIGGS.recid, resolvedAs: 'doi' });
-    expect(resolveRequest()?.params.get('q')).toBe('doi:10.17182/hepdata.182472.v1');
+    expect(resolveRequest()?.params.get('q')).toBe('doi:"10.17182/hepdata.182472.v1"');
   });
 
   it('fails a record hit that carries no metadata', async () => {
@@ -2938,6 +2966,12 @@ describe('identifier values print as written', () => {
 });
 
 describe('next-step descriptions', () => {
+  it('routes conference records to conference search', () => {
+    expect(
+      paperDossierSchema.shape.publications.element.shape.conferenceRecid.description,
+    ).toContain('cern_inspire_search_conferences');
+  });
+
   it('points a linked experiment recid at cern_inspire_search_experiments', () => {
     const description = paperDossierSchema.shape.experiments.element.shape.recid.description ?? '';
 

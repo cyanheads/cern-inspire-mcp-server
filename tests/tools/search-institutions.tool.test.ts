@@ -279,6 +279,7 @@ describe('query routing', () => {
     const found = structured<Output>(await run({ query: '903338' }));
     h = startHarness();
     routePage(emptyBody());
+    h.route('/institutions/987654321', new Response(null, { status: 404 }));
     const missing = structured<Output>(await run({ query: '987654321' }));
 
     expect(found.institutions.map((i) => i.recid)).toEqual(['903338']);
@@ -286,6 +287,45 @@ describe('query routing', () => {
     expect(missing.institutions).toEqual([]);
     expect(missing.notice).toBe(recidMiss('987654321'));
     expect(params()?.get('q')).toBe('control_number:987654321');
+  });
+
+  it('reports the name sent to INSPIRE on both surfaces', async () => {
+    routePage();
+    const result = await run({ query: 'CNRS/IN2P3' });
+    expect(params()?.get('q')).toBe('CNRS IN2P3');
+    expect(structured<Output>(result).notice).toContain('CNRS IN2P3');
+    expect(fullText(result)).toContain('CNRS IN2P3');
+    expect(h.requests).toHaveLength(1);
+  });
+
+  it('retrieves the same page with a prose colon removed only after zero matches', async () => {
+    h.route('/institutions', jsonResponse(emptyBody()), { once: true });
+    routePage(pageOf(1, { total: 3, next: true }));
+    const result = await run({ query: 'U. California: Berkeley', page: 2, limit: 1 });
+    expect(
+      h.requests.map(({ params }) => [params.get('q'), params.get('page'), params.get('size')]),
+    ).toEqual([
+      ['U. California: Berkeley', '2', '1'],
+      ['U. California Berkeley', '2', '1'],
+    ]);
+    expect(structured<Output>(result)).toMatchObject({ shown: 1, totalCount: 3, nextPage: 3 });
+    expect(fullText(result)).toContain('U. California Berkeley');
+  });
+
+  it.each(['ICN: CERN', 'addresses.country_code: CH', 'legacy_name: DUNE', 'X: "CNRS/IN2P3"'])(
+    'never substitutes free text for the field expression %s',
+    async (query) => {
+      routePage(emptyBody());
+      await run({ query });
+      expect(h.requests.map(({ params }) => params.get('q'))).toEqual([query]);
+    },
+  );
+
+  it('keeps a positive total when the requested page is empty', async () => {
+    routePage(pageOf(0, { total: 1 }));
+    const result = await run({ query: 'U. California: Berkeley', page: 2, limit: 1 });
+    expect(structured<Output>(result)).toMatchObject({ totalCount: 1, shown: 0 });
+    expect(h.requests).toHaveLength(1);
   });
 
   it('folds accented Latin free text into (orig) OR (folded) in one request with a notice on both surfaces', async () => {
@@ -373,6 +413,7 @@ describe('query routing', () => {
 
   it('rewrites a multi-entry exact legacy_ICN/recid list with upper-case OR and returns all matches with no notice', async () => {
     // Captured order from issue-44/captures/inst-multi-icn.json (non-input order)
+    h.route('/institutions', jsonResponse(emptyBody()), { once: true });
     routePage(
       institutionPage([
         institutionMetadata({ control_number: 903186, legacy_ICN: 'Sao Paulo U.' }),
@@ -386,8 +427,11 @@ describe('query routing', () => {
     });
 
     const out = structured<Output>(result);
-    expect(h.requests).toHaveLength(1);
+    expect(h.requests).toHaveLength(2);
     expect(params()?.get('q')).toBe(
+      'deleted_records.$ref:"https://inspirehep.net/api/institutions/903186"',
+    );
+    expect(h.requests[1]?.params.get('q')).toBe(
       'legacy_ICN:"Tokyo U." OR legacy_ICN:"CERN" OR control_number:903186',
     );
     expect(out.institutions.map((i) => i.recid)).toEqual(['903186', '903273', '902725']);
@@ -395,6 +439,7 @@ describe('query routing', () => {
   });
 
   it('strips leading zeros on recids in multi-entry exact lists so returned records match without false misses', async () => {
+    h.route('/institutions', jsonResponse(emptyBody()), { once: true });
     routePage(
       institutionPage([
         INSTITUTIONS.tokyo,
@@ -407,7 +452,7 @@ describe('query routing', () => {
     });
 
     const out = structured<Output>(result);
-    expect(params()?.get('q')).toBe(
+    expect(h.requests[1]?.params.get('q')).toBe(
       'legacy_ICN:"Tokyo U." OR control_number:902725 OR control_number:902725',
     );
     expect(out.notice).toBeUndefined();
@@ -439,6 +484,7 @@ describe('query routing', () => {
   });
 
   it('emits a case-sensitive, deduplicated missing-entry notice on page 1 when hasMore is false and shown > 0', async () => {
+    h.route('/institutions', jsonResponse(emptyBody()), { once: true });
     routePage(
       institutionPage([institutionMetadata({ control_number: 902725, legacy_ICN: 'CERN' })]),
     );
@@ -865,6 +911,7 @@ describe('zero-hit notice', () => {
     'answers a miss on %s with the recid notice on both surfaces, not name advice',
     async (_label, query, recid) => {
       routePage(emptyBody());
+      h.route(`/institutions/${recid}`, new Response(null, { status: 404 }));
 
       const result = await runRaw({ query });
 
@@ -879,6 +926,7 @@ describe('zero-hit notice', () => {
   );
 
   it('gives the recid notice, not the past-the-end one, when a recid misses on a later page', async () => {
+    h.route('/institutions/987654321', new Response(null, { status: 404 }));
     routePage(emptyBody());
 
     const out = structured<Output>(await run({ query: '987654321', page: 2 }));
@@ -887,6 +935,7 @@ describe('zero-hit notice', () => {
   });
 
   it('keeps the recid notice after a limit reduction', async () => {
+    h.route('/institutions/987654321', new Response(null, { status: 404 }));
     routePage(emptyBody());
 
     const out = structured<Output>(await run({ query: '987654321', limit: 1001 }));

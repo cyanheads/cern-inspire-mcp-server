@@ -615,6 +615,8 @@ describe('required enrichment', () => {
 
 describe('zero-hit notice', () => {
   const notice = async (input: Input) => {
+    h.route('/institutions', jsonResponse(emptyBody()));
+    h.route('/authors', jsonResponse(emptyBody()));
     routeIndexedRecids(h, 451647);
     routePage(emptyBody());
     const out = structured<Output>(await run(input));
@@ -627,7 +629,9 @@ describe('zero-hit notice', () => {
     'Author BAIs are exact and usually spell out the first name (Jane.Doe.1, not J.Doe.1); resolve the person with cern_inspire_search_authors.';
 
   it('always names the query', async () => {
-    expect(await notice({ query: 't zzzz' })).toBe('No INSPIRE literature matched "t zzzz".');
+    expect(await notice({ query: 't zzzz' })).toBe(
+      'No INSPIRE literature matched "t zzzz". INSPIRE may read "t" as a field operator. For free text, try double quotes around "t zzzz".',
+    );
   });
 
   it('echoes a wildcard query as written on both surfaces, so it can be sent again', async () => {
@@ -694,13 +698,13 @@ describe('zero-hit notice', () => {
     });
 
     expect(text).toBe(
-      'No INSPIRE literature matched "t zzzz". Filters narrowed the set (document_types=published,review; years=2012–2015); drop them to widen — multiple document_types or subjects must all hold.',
+      'No INSPIRE literature matched "t zzzz". Filters narrowed the set (document_types=published,review; years=2012–2015); drop them to widen — multiple document_types or subjects must all hold. INSPIRE may read "t" as a field operator. For free text, try double quotes around "t zzzz".',
     );
   });
 
   it('does not add the filter fragment for a sort alone', async () => {
     expect(await notice({ query: 't zzzz', sort: 'mostrecent' })).toBe(
-      'No INSPIRE literature matched "t zzzz".',
+      'No INSPIRE literature matched "t zzzz". INSPIRE may read "t" as a field operator. For free text, try double quotes around "t zzzz".',
     );
   });
 
@@ -939,6 +943,44 @@ describe('papers and format() parity', () => {
     expect(bodyText(result)).toContain('**arXiv:** 1207.7214 (hep-ex) · **DOI:** 10.1234/_a*(1)~');
   });
 
+  it('returns each paper’s subjects, refereed flag and recorded languages without fetching facets', async () => {
+    routePage(
+      literaturePage([
+        paper(1, {
+          languages: ['en', 'fr', 'de'],
+          refereed: true,
+          inspire_categories: [
+            { term: 'Theory-HEP' },
+            { term: '[x]' },
+            { term: 'Theory-HEP' },
+            {},
+            { term: ' ' },
+          ],
+        }),
+        paper(2, { refereed: false, languages: [' '] }),
+        paper(3, { languages: ['ru'] }),
+      ]),
+    );
+    const result = await run({ query: 't x' });
+    const { papers } = structured<Output>(result);
+    expect(papers[0]).toMatchObject({
+      languages: ['en', 'fr', 'de'],
+      subjects: ['Theory-HEP', '[x]'],
+      refereed: true,
+    });
+    expect(papers[1]).toMatchObject({ subjects: [], refereed: false });
+    expect(papers[1]).not.toHaveProperty('languages');
+    expect(papers[2]).not.toHaveProperty('refereed');
+    const text = bodyText(result);
+    expect(text).toContain('**Subjects:** Theory-HEP, \\[x\\]');
+    expect(text).toContain('**Languages:** en, fr, de');
+    expect(text).toContain('**Languages:** ru');
+    expect(text).toContain('**Refereed:** yes');
+    expect(text).toContain('**Refereed:** no');
+    expect(text).toContain('**Refereed:** not recorded');
+    expect(h.requests).toHaveLength(1);
+  });
+
   it('numbers papers from the page offset', async () => {
     routePage(pageOf(2, { next: true, total: 40 }));
 
@@ -963,6 +1005,7 @@ describe('papers and format() parity', () => {
       collaborations: [],
       date: '1961',
       documentTypes: ['article'],
+      subjects: [],
       citationCount: 0,
       arxivCategories: [],
       publication: 'Nucl.Phys. 22 (1961) 579-588',
@@ -1297,7 +1340,65 @@ describe('result paging bookkeeping', () => {
 });
 
 describe('include_breakdown', () => {
+  it.each([undefined, -1, 0, 4, 5, 6])(
+    'qualifies author estimates and facet shortfalls independently with bound %s',
+    async (bound) => {
+      routePage(pageOf(1, { next: true, total: 99 }));
+      h.route(
+        '/literature/facets',
+        jsonResponse({
+          hits: { total: { value: 99 } },
+          aggregations: {
+            author: {
+              doc_count_error_upper_bound: bound,
+              buckets: [
+                { key: 'junk_Name', doc_count: 100 },
+                { key: '99_Roe_J | [x]', doc_count: 5 },
+                { key: '98_B', doc_count: 5 },
+              ],
+            },
+            collaboration: {
+              doc_count_error_upper_bound: 53,
+              buckets: [{ key: 'European Muon', doc_count: 77 }],
+            },
+            arxiv_categories: {
+              doc_count_error_upper_bound: 24,
+              buckets: [{ key: 'hep-th', doc_count: 49 }],
+            },
+          },
+        }),
+      );
+      const result = await run({ query: 't x', size: 1, include_breakdown: true });
+      const { breakdown, nextPage, notice } = structured<Output>(result);
+      const text = bodyText(result);
+      expect(nextPage).toBe(2);
+      expect(breakdown?.collaborationsMaxUndercount).toBe(53);
+      expect(breakdown?.arxivCategoriesMaxUndercount).toBe(24);
+      expect(text).toContain('Collaborations (top 20) — up to 53 papers short per collaboration');
+      expect(text).toContain('arXiv categories (top 20) — up to 24 papers short per category');
+      if (bound !== undefined && bound > 0) {
+        expect(breakdown?.authorsMaxUndercount).toBe(bound);
+        expect(text).toContain(`up to ${bound} papers short per author`);
+      } else expect(breakdown).not.toHaveProperty('authorsMaxUndercount');
+      if (bound !== undefined && bound >= 5) {
+        expect(breakdown).not.toHaveProperty('authors');
+        expect(notice).toContain('and ac 1->10');
+        expect(fullText(result)).toContain('and ac 1->10');
+        expect(text).not.toContain('Roe');
+      } else {
+        expect(breakdown?.authors).toEqual([
+          { recid: '99', name: 'Roe_J | [x]', papers: 5 },
+          { recid: '98', name: 'B', papers: 5 },
+        ]);
+        expect(text).toContain('| 99 | Roe_J \\| \\[x\\] | 5 |');
+        expect(text).toContain('estimates');
+        expect(notice).not.toContain('and ac 1->10');
+      }
+    },
+  );
+
   it('defaults to false and sends zero /literature/facets requests when omitted, false, or blank', async () => {
+    h.route('/institutions', jsonResponse(emptyBody()));
     routePage(pageOf(2, { total: 2 }));
 
     for (const include_breakdown of [undefined, false, ''] as unknown[]) {
@@ -1314,6 +1415,7 @@ describe('include_breakdown', () => {
   });
 
   it('fetches /literature/facets in parallel when include_breakdown is true and renders every field on both surfaces', async () => {
+    h.route('/institutions', jsonResponse(emptyBody()));
     h.route('/literature', (request) => {
       const p = new URL(request.url).searchParams;
       if (p.get('fields') === 'control_number') {
@@ -1361,6 +1463,9 @@ describe('include_breakdown', () => {
     expect(out.breakdown?.subjects[0]).toEqual({ value: 'Theory-HEP', papers: 108 });
     expect(out.breakdown?.arxivCategories).toHaveLength(20);
     expect(out.breakdown?.arxivCategories[0]).toEqual({ value: 'hep-th', papers: 109 });
+    expect(out.breakdown?.authorsMaxUndercount).toBe(8);
+    expect(out.breakdown).not.toHaveProperty('authors');
+    expect(out.notice).toContain('and ac 1->10');
 
     const text = bodyText(result);
     expect(text).toContain('### Breakdown');
@@ -1410,6 +1515,12 @@ describe('include_breakdown', () => {
     ]);
     expect(bodyText(result)).toContain('| 2020 | 601 |');
     expect(bodyText(result)).toContain('| 2026 | 327 |');
+    expect(out.breakdown?.authors).toEqual([
+      { recid: '986765', name: 'Tadashi Takayanagi', papers: 35 },
+    ]);
+    expect(out.breakdown?.authorsMaxUndercount).toBe(24);
+    expect(out.breakdown?.arxivCategoriesMaxUndercount).toBe(3);
+    expect(out.breakdown).not.toHaveProperty('collaborationsMaxUndercount');
   });
 
   it('escapes hostile upstream facet labels in markdown tables via cell()', async () => {
@@ -1459,6 +1570,7 @@ describe('include_breakdown', () => {
   });
 
   it('keeps breakdown when totalPapers differs slightly from totalCount', async () => {
+    h.route('/institutions', jsonResponse(emptyBody()));
     routePage(pageOf(1, { total: 160 }));
     h.route('/literature/facets', capturedResponse(CAPTURED_BREAKDOWN.affid903138_2026));
 

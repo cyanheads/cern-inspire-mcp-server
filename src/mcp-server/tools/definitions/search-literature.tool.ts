@@ -136,6 +136,19 @@ const literatureHitSchema = z
     documentTypes: z
       .array(z.string().describe('INSPIRE document type.'))
       .describe('INSPIRE document types.'),
+    subjects: z
+      .array(z.string().describe('INSPIRE subject.'))
+      .describe('Distinct subjects in record order, including any beyond the requested filters.'),
+    refereed: z
+      .boolean()
+      .optional()
+      .describe('True for a refereed venue. Omitted when unrecorded.'),
+    languages: z
+      .array(z.string().describe('Recorded language code.'))
+      .optional()
+      .describe(
+        'Paper languages in record order, independent of title language. Absent when unknown.',
+      ),
     citationCount: z.number().describe('Citations INSPIRE counts for the paper.'),
     citationCountWithoutSelf: z
       .number()
@@ -213,12 +226,46 @@ const breakdownSchema = z
     collaborations: z
       .array(breakdownCountSchema)
       .describe(
-        'Top 20 collaborations by paper count, descending (INSPIRE caps this facet at 20). Papers can credit multiple collaborations.',
+        'Top 20 collaborations by reported paper count, descending. Counts overlap and may be low. Collaborations near the cutoff can be missing or out of order.',
+      ),
+    collaborationsMaxUndercount: z
+      .number()
+      .optional()
+      .describe(
+        'Maximum shortfall in papers per collaboration, when positive. Counts can be low and entries near the cutoff missing or out of order even if no bound is shown.',
       ),
     arxivCategories: z
       .array(breakdownCountSchema)
       .describe(
-        'Top 20 arXiv categories by paper count, descending (INSPIRE caps this facet at 20). Papers can carry multiple categories, so counts overlap.',
+        'Top 20 arXiv categories by reported paper count, descending. Counts overlap and may be low. Categories near the cutoff can be missing or out of order.',
+      ),
+    arxivCategoriesMaxUndercount: z
+      .number()
+      .optional()
+      .describe(
+        'Maximum shortfall in papers per category, when positive. Counts can be low and entries near the cutoff missing or out of order even if no bound is shown.',
+      ),
+    authors: z
+      .array(
+        z
+          .object({
+            recid: z
+              .string()
+              .describe('Pass this author recid as author to cern_inspire_get_citation_summary.'),
+            name: z.string().describe('INSPIRE author display name.'),
+            papers: z.number().describe('Estimated number of matching papers by this author.'),
+          })
+          .describe('One author in the matched set.'),
+      )
+      .optional()
+      .describe(
+        'First 20 valid authors in INSPIRE order, including any queried author. Large teams can cause ties, missing names and uncertain ranks. Omitted when unavailable or when the error bound reaches the largest count.',
+      ),
+    authorsMaxUndercount: z
+      .number()
+      .optional()
+      .describe(
+        'Maximum shortfall in papers per author, when positive. Counts remain estimates without a bound.',
       ),
   })
   .describe(
@@ -242,10 +289,13 @@ function renderBreakdownCounts(
 }
 
 function renderBreakdown(breakdown: LiteratureBreakdownOutput): string[] {
+  const shortfall = (bound: number | undefined, label: string) =>
+    bound === undefined ? '' : ` — up to ${bound} papers short per ${label}`;
   return [
     '### Breakdown',
     `**Total papers (facets):** ${breakdown.totalPapers}`,
     "Counts across document types, subjects, collaborations, and arXiv categories overlap because papers can carry multiple labels (including published alongside other document types). Collaborations and arXiv categories are capped at INSPIRE's top 20.",
+    'Collaboration and arXiv counts may be low even without a reported bound. Entries near the cutoff can be missing or out of order.',
     '',
     ...renderBreakdownCounts('Document types', 'Document type', breakdown.documentTypes),
     '',
@@ -260,13 +310,33 @@ function renderBreakdown(breakdown: LiteratureBreakdownOutput): string[] {
           ...breakdown.years.map((row) => `| ${row.year} | ${row.papers} |`),
         ]),
     '',
-    ...renderBreakdownCounts('Collaborations (top 20)', 'Collaboration', breakdown.collaborations),
+    ...renderBreakdownCounts(
+      `Collaborations (top 20)${shortfall(breakdown.collaborationsMaxUndercount, 'collaboration')}`,
+      'Collaboration',
+      breakdown.collaborations,
+    ),
     '',
     ...renderBreakdownCounts(
-      'arXiv categories (top 20)',
+      `arXiv categories (top 20)${shortfall(breakdown.arxivCategoriesMaxUndercount, 'category')}`,
       'arXiv category',
       breakdown.arxivCategories,
     ),
+    ...(breakdown.authors || breakdown.authorsMaxUndercount !== undefined
+      ? [
+          '',
+          `#### Authors (top 20)${shortfall(breakdown.authorsMaxUndercount, 'author')}`,
+          'Counts are estimates and can include the queried author. Large teams can cause ties, missing names and uncertain ranks.',
+          ...(breakdown.authors
+            ? [
+                '| Author recid | Name | Papers |',
+                '|:--|:--|--:|',
+                ...breakdown.authors.map(
+                  (a) => `| ${cell(a.recid)} | ${cell(a.name)} | ${a.papers} |`,
+                ),
+              ]
+            : []),
+        ]
+      : []),
   ];
 }
 
@@ -296,6 +366,11 @@ function renderHit(hit: LiteratureHitOutput, position: number): string[] {
   if (hit.documentTypes.length > 0) {
     lines.push(`**Document types:** ${hit.documentTypes.map(inline).join(', ')}`);
   }
+  if (hit.subjects.length) lines.push(`**Subjects:** ${hit.subjects.map(inline).join(', ')}`);
+  if (hit.languages) lines.push(`**Languages:** ${hit.languages.map(inline).join(', ')}`);
+  lines.push(
+    `**Refereed:** ${hit.refereed === undefined ? 'not recorded' : hit.refereed ? 'yes' : 'no'}`,
+  );
 
   const ids: string[] = [];
   if (hit.arxivId) {
@@ -321,7 +396,7 @@ function renderHit(hit: LiteratureHitOutput, position: number): string[] {
 export const searchLiteratureTool = tool('cern_inspire_search_literature', {
   title: 'Search INSPIRE literature',
   description:
-    'Search INSPIRE-HEP papers with INSPIRE query syntax or free text, filtered by document type, subject, and year, sorted by relevance, recency, or citations. Returns one page of papers with recid, withdrawn status, title, first author, date, citation counts, arXiv ID, DOI, publication, and an abstract snippet, plus an optional facet breakdown (document types, subjects, years, top 20 collaborations, top 20 arXiv categories) when include_breakdown is true; pass a recid to cern_inspire_get_paper for the full record or to cern_inspire_export_citations ("recid:N") for BibTeX. Empty recognized field clauses are invalid; other malformed syntax can widen or empty the match, so check an unexpectedly broad or empty result against cern_inspire_list_reference topic search_syntax. Only the first 10,000 results of a query are reachable.',
+    'Search INSPIRE-HEP papers with INSPIRE query syntax or free text, filtered by document type, subject, and year, sorted by relevance, recency, or citations. Returns one page of papers with recid, withdrawn status, title, languages, subjects, refereed status, first author, date, citation counts, arXiv ID, DOI, publication, and an abstract snippet, plus an optional facet breakdown (document types, subjects, years, up to 20 collaborations, arXiv categories and authors each, with count uncertainty) when include_breakdown is true; pass a recid to cern_inspire_get_paper for the full record or to cern_inspire_export_citations ("recid:N") for BibTeX. Empty recognized field clauses are invalid; other malformed syntax can widen or empty the match, so check an unexpectedly broad or empty result against cern_inspire_list_reference topic search_syntax. Only the first 10,000 results of a query are reachable.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   input: z.object({
     query: z
@@ -346,7 +421,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
       `Papers per page (positive integer, default 10; above ${MAX_PAGE_SIZE} uses ${MAX_PAGE_SIZE}).`,
     ),
     include_breakdown: blankAsUnset(z.boolean().default(false)).describe(
-      'Also fetch facet counts over the full matched set (document types, subjects, years, top 20 collaborations, top 20 arXiv categories) in one parallel request; default false.',
+      'Also fetch facet counts over the full matched set (document types, subjects, years, up to 20 collaborations, arXiv categories and authors each, with count uncertainty) in one parallel request; default false.',
     ),
   }),
   output: z.object({
@@ -542,6 +617,7 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     ];
     if (result.papers.length === 0) {
       notices.push(...zeroHitNotice({ ...input, query: sent.query }, result.total, filters));
+      if (result.total === 0 && sent.zeroHint) notices.push(sent.zeroHint);
     } else if (result.total > BROAD_MATCH_THRESHOLD) {
       notices.push(
         `This query matched ${result.total.toLocaleString('en-US')} of INSPIRE's ~1.9 M records. INSPIRE does not reject malformed syntax (an unparsed operator widens the match), so check the query against cern_inspire_list_reference topic search_syntax.`,
@@ -550,6 +626,12 @@ export const searchLiteratureTool = tool('cern_inspire_search_literature', {
     if (breakdownFailed) {
       notices.push(
         'Facet breakdown could not be read from INSPIRE this time; search results are complete. Retry this call for the breakdown.',
+      );
+    }
+
+    if (breakdown?.authorsMaxUndercount !== undefined && !breakdown.authors) {
+      notices.push(
+        'Author list omitted because the error bound leaves no reliable leader. Append "and ac 1->10" only if you want to exclude larger teams.',
       );
     }
 

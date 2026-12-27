@@ -29,7 +29,9 @@ function argument(query: string, start: number, end: number) {
   const raw = query.slice(start, end).trimStart();
   const quote = raw.charAt(0);
   const quoted = QUOTES.has(quote) && raw.length > 1 && raw.endsWith(quote);
-  const value = quoted ? raw.slice(1, -1) : raw;
+  // Undo the caller's double-quote escapes before carrier comparison and re-quoting for lookup.
+  const body = quoted ? raw.slice(1, -1) : raw;
+  const value = quoted && quote === '"' ? body.replace(/\\(["\\])/g, '$1') : body;
   return { value, valueStart: end - raw.length + Number(quoted) };
 }
 
