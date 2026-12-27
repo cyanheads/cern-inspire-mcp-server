@@ -1,6 +1,6 @@
 # cern-inspire-mcp-server - Directory Structure
 
-Generated on: 2026-12-25 08:14:42
+Generated on: 2026-12-27 18:01:57
 
 ```text
 cern-inspire-mcp-server/
@@ -135,7 +135,6 @@ cern-inspire-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -155,20 +154,24 @@ cern-inspire-mcp-server/
 │   │       │   ├── index.ts
 │   │       │   ├── list-reference.tool.ts
 │   │       │   ├── search-authors.tool.ts
+│   │       │   ├── search-conferences.tool.ts
 │   │       │   ├── search-experiments.tool.ts
 │   │       │   ├── search-hepdata.tool.ts
 │   │       │   ├── search-institutions.tool.ts
 │   │       │   └── search-literature.tool.ts
 │   │       ├── inputs.ts
-│   │       └── prepare-literature-query.ts
+│   │       ├── prepare-literature-query.ts
+│   │       └── quote-query-terms.ts
 │   ├── services/
 │   │   ├── http/
 │   │   │   └── fetch-bounded.ts
 │   │   └── inspire/
+│   │       ├── conferences.ts
 │   │       ├── identifiers.ts
 │   │       ├── inspire-service.ts
 │   │       ├── literature-query-clauses.ts
 │   │       ├── markup-to-text.ts
+│   │       ├── merge-selectors.ts
 │   │       ├── normalize.ts
 │   │       ├── query-tokens.ts
 │   │       ├── types.ts
@@ -193,6 +196,7 @@ cern-inspire-mcp-server/
 │   ├── scripts/
 │   │   └── clean-mcpb.test.ts
 │   ├── services/
+│   │   ├── conferences.test.ts
 │   │   ├── dossier-metadata.test.ts
 │   │   ├── fetch-bounded.test.ts
 │   │   ├── inspire-service-lifecycle.test.ts
@@ -210,8 +214,10 @@ cern-inspire-mcp-server/
 │       ├── get-paper.tool.test.ts
 │       ├── list-reference.tool.test.ts
 │       ├── literature-query-preparation.tool.test.ts
+│       ├── merged-recids.tool.test.ts
 │       ├── query-selection.tool.test.ts
 │       ├── search-authors.tool.test.ts
+│       ├── search-conferences.tool.test.ts
 │       ├── search-experiments.tool.test.ts
 │       ├── search-hepdata.tool.test.ts
 │       ├── search-institutions.tool.test.ts
