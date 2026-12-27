@@ -1,6 +1,6 @@
 # cern-inspire-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 18:01:57
+Generated on: 2026-12-27 18:26:21
 
 ```text
 cern-inspire-mcp-server/
@@ -28,6 +28,7 @@ cern-inspire-mcp-server/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
+│   ├── 0.5.x/
 │   └── template.md
 ├── docs/
 │   └── design.md

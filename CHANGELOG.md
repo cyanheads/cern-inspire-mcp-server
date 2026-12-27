@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-27
+
+Find an INSPIRE conference and follow its links to proceedings and papers. Author profiles now link to experiments, and experiment records link to related phases.
+
 ## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-25
 
 Harden INSPIRE query and identifier parsing, add paper reference paging and search facet breakdowns, cap citation exports at 100, and enable opt-in usage reports.
