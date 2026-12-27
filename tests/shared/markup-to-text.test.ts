@@ -646,14 +646,17 @@ describe('running time', () => {
     },
   ])(
     'converts $shape in linear time from 40,000 to 320,000 characters',
-    async ({ make, out }, { annotate }) => {
+    // Measure the whole synchronous case on the same CPU clock as the converter.
+    { timeout: 0 },
+    ({ make, out }) => {
+      const started = threadCpuMs();
       const small = make(SPAN.small);
       const large = make(SPAN.large);
       expect(markupToText(small)).toBe(out(small));
       expect(markupToText(large)).toBe(out(large));
 
       const growth = measureGrowth(markupToText, { small, large }, LIMITS);
-      await annotate(growth.summary, 'cpu-time');
+      expect(threadCpuMs() - started, growth.summary).toBeLessThan(5_000);
 
       expect(growth.ratio, growth.summary).toBeLessThan(LIMITS.maxRatio);
       expect(growth.largeMs, growth.summary).toBeLessThan(LIMITS.maxLargeMs);
